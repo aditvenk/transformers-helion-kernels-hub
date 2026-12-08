@@ -130,18 +130,26 @@ def pair_configs(kernel, config) -> list[helion.Config]:
         return [helion.Config(**c), helion.Config(block_sizes=c["block_sizes"],
                                                   num_threads=[64, 64, 1, 2, 1, 2], num_warps=4)]
     c["block_sizes"] = bs * 2
-    if nt is not None:
-        nt = list(nt)
-        if c.get("metal_matmul") == "fragment" and nt[-1] == 0:
-            nt[-1] = 32
-        c["num_threads"] = nt * 2
     if "loop_orders" in c:
         c["loop_orders"] = list(c["loop_orders"]) * 2
-    out = []
     if "range_num_stages" in c:
-        out.append(helion.Config(**dict(c, range_num_stages=list(c["range_num_stages"]) * 2)))
-        c.pop("range_num_stages")
-    out.append(helion.Config(**c))
+        c["range_num_stages"] = list(c["range_num_stages"]) * 2
+    variants = []
+    if nt is not None:
+        # each root's automatic counts planned as the one root's were (Helion plans each root's
+        # threads apart); then, for a compiler that plans them jointly, the fragment run's K
+        # count written out (an automatic one can resolve to one thread beside another root)
+        variants.append(list(nt) * 2)
+        if c.get("metal_matmul") == "fragment" and nt[-1] == 0:
+            variants.append([*nt[:-1], 32] * 2)
+    else:
+        variants.append(None)
+    out = []
+    for threads in variants:
+        cfg = dict(c) if threads is None else dict(c, num_threads=threads)
+        out.append(helion.Config(**cfg))
+        if "range_num_stages" in cfg:
+            out.append(helion.Config(**{key: v for key, v in cfg.items() if key != "range_num_stages"}))
     return out
 
 
