@@ -135,6 +135,17 @@ def autotune(kernel, args: Sequence[object], level: str) -> dict:
         settings.autotune_effort, settings.autotune_budget_seconds = saved
 
 
+def _static_spec(kernel, args: Sequence[object]) -> tuple | None:
+    """A static-shape kernel's compiled code is specific to every argument's shape and dtype:
+    those join the in-process key (a dynamic kernel's call site passes what it specializes on
+    as ``memo``)."""
+    import torch
+
+    if not getattr(kernel.settings, "static_shapes", False):
+        return None
+    return tuple((tuple(a.shape), a.dtype) if isinstance(a, torch.Tensor) else type(a).__name__ for a in args)
+
+
 class Compiler:
     """Compiled kernels of one repository, keyed by the call site's key."""
 
@@ -159,7 +170,7 @@ class Compiler:
         to the configs to try (a two-root kernel derives its configs from one root's)."""
         import helion
 
-        memo_key = (kernel, key, memo)
+        memo_key = (kernel, key, memo, _static_spec(kernel, args))
         fn = self._compiled.get(memo_key)
         if fn is not None:
             return fn
