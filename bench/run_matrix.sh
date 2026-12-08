@@ -1,13 +1,13 @@
 #!/bin/bash
 # Every model x mode once, each under the Mac's GPU locks; logs in results/matrix.log.
-#   bench/run_matrix.sh [models...]
+#   [RUNS="stock helion:none helion:quick"] bench/run_matrix.sh [models...]
 cd "$(dirname "$0")/.."
 export PYTHONPATH=${HELION_PATH:-$HOME/github/helion-tfx-demo}
 PY=${PY:-$HOME/mex/venv-tfx215/bin/python}
 LOCK="$HOME/mex/hc/bin/gpu x $HOME/mex/gpu x"
 MODELS=${@:-llama31-gguf llama31-mlx gemma3-gguf glimmer-mlx}
 for model in $MODELS; do
-  for run in stock helion:none helion:quick; do
+  for run in ${RUNS:-stock helion:none helion:quick}; do
     mode=${run%%:*}; effort=${run#*:}; [ "$effort" = "$run" ] && effort=none
     tag=$([ "$mode" = helion ] && echo "$effort" || echo "")
     echo "=== $model $mode effort=$effort $(date +%H:%M:%S)"
