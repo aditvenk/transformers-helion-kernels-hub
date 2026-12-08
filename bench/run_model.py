@@ -179,7 +179,8 @@ def main() -> None:
     ap.add_argument("--deep", type=int, default=0, help="also verify over a cache this deep (0: no)")
     ap.add_argument("--deep-ts", default="1,4")
     ap.add_argument("--cache", default="default", choices=["default", "inplace", "concat"],
-                    help="KV cache layers: helionize's default (in place for helion), or forced either way")
+                    help="KV cache layers: helionize's default (in place for helion), or forced either way; "
+                         "HELION_HUB_KV_CACHE_DTYPE picks helionize's storage dtype for float32 models")
     ap.add_argument("--tag", default="")
     args = ap.parse_args()
     tok, model, info = load(args.model, args.mode)
@@ -193,6 +194,9 @@ def main() -> None:
         inplace.uninstall()
     info["cache"] = "in place" if cache_utils.DYNAMIC_LAYER_TYPE_MAPPING["full_attention"] is inplace.InPlaceLayer \
         else "concat"
+    stored = model.__dict__.get("_helion_kv_dtype")
+    info["kv_cache_dtype"] = str(stored or model.dtype).removeprefix("torch.")
+    print(f"[{args.model}/{args.mode}] KV cache: {info['cache']}, {info['kv_cache_dtype']}", flush=True)
     effort = os.environ.get("HELION_HUB_AUTOTUNE_EFFORT", "none")
     res = dict(model=args.model, mode=args.mode, effort=effort, torch=torch.__version__, **info,
                layers=getattr(model, "_helion_layers", {}))

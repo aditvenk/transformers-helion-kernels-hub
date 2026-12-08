@@ -8,7 +8,10 @@ the queries are the last ``T`` of the ``S`` keys, so row ``r`` sees keys
 all earlier keys without one).  The kernels are compiled for dynamic sizes: one compile serves
 every row count and key length; the rows' positions and the softmax scale are computed in the
 kernels, so a call launches no host-side preparation.  The strides of the operands' matrix
-dims are fixed with ``hl.specialize`` so MPP reads K and V as device views.
+dims are fixed with ``hl.specialize`` so MPP reads K and V as device views.  Keys and values may
+be float16 beside float32 queries (a float16 KV cache, ``kv_cache``): ``attn_decode`` reads them
+into float32; ``attn_split`` and ``attn_rows`` round the queries to float16 for the matrix units'
+float16 products, accumulated in float32.
 
 - ``attn_rows``: one pass over the keys per tile of rows (prefill: many rows).
 - ``attn_split`` + ``attn_combine``: the keys split in chunks across threadgroups, each keeping
@@ -65,7 +68,7 @@ def attn_rows(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, group: int, sca
         m_i = hl.full([tile_b, tile_m], -1e30, dtype=F32)
         l_i = hl.zeros([tile_b, tile_m], dtype=F32)
         acc = hl.zeros([tile_b, tile_m, d], dtype=F32)
-        qq = q[tile_b, tile_m, :]
+        qq = q[tile_b, tile_m, :].to(k.dtype)  # a no-op unless the cache stores another dtype
         qpos = (s - t) + tile_m.index // group  # the last key each row sees
         last = (s - t) + (tile_m.end - 1) // group
         first = (s - t) + tile_m.begin // group
@@ -115,7 +118,7 @@ def attn_split(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, chunk: int, gr
         m_i = hl.full([tile_b, tile_m], -1e30, dtype=F32)
         l_i = hl.zeros([tile_b, tile_m], dtype=F32)
         acc = hl.zeros([tile_b, tile_m, d], dtype=F32)
-        qq = q[tile_b, tile_m, :]
+        qq = q[tile_b, tile_m, :].to(k.dtype)  # a no-op unless the cache stores another dtype
         qpos = (s - t) + tile_m.index // group  # the last key each row sees
         for tile_n in hl.tile(tile_c.begin * chunk, torch.sym_min(s, (tile_c.begin + 1) * chunk)):
             qk = torch.bmm(qq, k[tile_b, tile_n, :].transpose(1, 2), torch.float32) * scale
@@ -263,10 +266,13 @@ def _spec(a) -> tuple:
     return a if isinstance(a, int) else type(a).__name__
 
 
-def _run(kernel, args, key, default, hkv):
+def _run(kernel, args, key, default, hkv, fallback=None):
+    """``fallback``: a table key whose config to try before ``default`` when ``key`` has none (the same shape
+    with keys and values in the queries' dtype, for a float16 cache)."""
     # the kernels specialize on the key/value heads, which neither the key nor _spec records
     memo = (hkv, *(_spec(a) for a in args))
-    fn = COMPILER.compiled(kernel, args, key, [default], memo=memo)
+    stored = TABLES.get(fallback) if fallback else None
+    fn = COMPILER.compiled(kernel, args, key, [stored, default] if stored else [default], memo=memo)
     return fn(*args)
 
 
@@ -303,19 +309,22 @@ def gqa_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: floa
     sc = scale * LOG2E
     win = window if window and window > 0 else NO_WINDOW
     dt = str(q.dtype).removeprefix("torch.")
+    kv = "" if k.dtype == q.dtype else "|kv" + str(k.dtype).removeprefix("torch.")  # a float16 cache
     if rows <= DECODE_MAX_ROWS:
         chunk, cfg = decode_plan(rows)
         tag = f"rows{rows}|d{d}|g{g}|c{chunk}|{dt}"  # rows exactly: attn_decode specializes on them
-        acc, m, l = _run(attn_decode, (qr, k, v, chunk, g, sc, win), f"attn_decode|{tag}", cfg, hkv)
+        acc, m, l = _run(attn_decode, (qr, k, v, chunk, g, sc, win), f"attn_decode|{tag}{kv}", cfg, hkv)
         out = _run(attn_merge, (acc, m, l, qr), f"attn_merge|d{d}|{dt}", MERGE_CONFIG, hkv)
     elif rows <= SPLIT_MAX_ROWS:
         chunk, cfg = split_plan(rows, s, d, g, q.dtype)
         tag = f"rows{cfg['block_sizes'][1]}|d{d}|g{g}|c{chunk}|{dt}"
-        acc, m, l = _run(attn_split, (qr, k, v, chunk, g, sc, win), f"attn_split|{tag}", cfg, hkv)
+        acc, m, l = _run(attn_split, (qr, k, v, chunk, g, sc, win), f"attn_split|{tag}{kv}", cfg, hkv,
+                         fallback=f"attn_split|{tag}" if kv else None)
         out = _run(attn_combine, (acc, m, l, qr), f"attn_combine|{tag}", {"block_sizes": [1, 1], "num_warps": 4}, hkv)
     else:
-        out = _run(attn_rows, (qr, k, v, g, sc, win), f"attn_rows|d{d}|g{g}|{dt}",
-                   {"block_sizes": [1, 16, 64], "num_warps": 8, "metal_matmul": "mpp"}, hkv)
+        key = f"attn_rows|d{d}|g{g}|{dt}"
+        out = _run(attn_rows, (qr, k, v, g, sc, win), key + kv,
+                   {"block_sizes": [1, 16, 64], "num_warps": 8, "metal_matmul": "mpp"}, hkv, fallback=key if kv else None)
     if t == 1:
         return out.view(1, h, d)
     return out.view(hkv, t, g, d).permute(1, 0, 2, 3).reshape(t, h, d)
@@ -323,14 +332,16 @@ def gqa_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: floa
 
 def helion_attention_forward(module, query, key, value, attention_mask, scaling=None, dropout=0.0,
                              sliding_window=None, softcap=None, **kwargs):
-    """transformers' attention-interface signature: query [B, H, T, D], key/value [B, HKV, S, D];
-    returns ([B, T, H, D], None).  Batch 1, causal (with an optional sliding window), no padding
-    and no logit softcap (the shapes a single-sequence generate or verify uses); anything else
-    goes to SDPA."""
+    """transformers' attention-interface signature: query [B, H, T, D], key/value [B, HKV, S, D]
+    (in the query's dtype, or float16: a float16 cache); returns ([B, T, H, D], None).  Batch 1,
+    causal (with an optional sliding window), no padding and no logit softcap (the shapes a
+    single-sequence generate or verify uses); anything else goes to SDPA."""
     b, h, t, d = query.shape
     if b != 1 or dropout or softcap:
         from transformers.integrations.sdpa_attention import sdpa_attention_forward
 
+        # SDPA needs keys and values in the queries' dtype (a float16 cache keeps them in float16)
+        key, value = key.to(query.dtype), value.to(query.dtype)
         return sdpa_attention_forward(module, query, key, value, attention_mask, scaling=scaling, dropout=dropout,
                                       sliding_window=sliding_window, softcap=softcap, **kwargs)
     scale = scaling if scaling is not None else 1.0 / math.sqrt(d)

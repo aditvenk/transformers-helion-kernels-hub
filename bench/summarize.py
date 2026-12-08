@@ -71,11 +71,11 @@ def main() -> None:
             "| prefill 2048 |\n|---|" + "---|" * 10)
     lines, raw = [], []
     for key, title, ref, ref_name in MODELS:
-        systems = [("stock transformers", (f"{key}__stock__final3", f"{key}__stock__final2", f"{key}__stock")),
-                   ("stock + in-place KV cache", (f"{key}__stock__inplace3", f"{key}__stock__inplace2")),
-                   ("Helion, kernel defaults", (f"{key}__helion__default3", f"{key}__helion__default2")),
-                   (f"Helion, autotuned configs ({args.effort})", (f"{key}__helion__tuned3", f"{key}__helion__tuned2",
-                                                                   f"{key}__helion__{args.effort}")),
+        systems = [("stock transformers", (f"{key}__stock__final4", f"{key}__stock__final3")),
+                   ("stock + in-place KV cache", (f"{key}__stock__inplace4", f"{key}__stock__inplace3")),
+                   ("Helion, kernel defaults", (f"{key}__helion__default4", f"{key}__helion__default3")),
+                   (f"Helion, autotuned configs ({args.effort})", (f"{key}__helion__tuned4", f"{key}__helion__tuned3")),
+                   ("Helion, autotuned, float32 KV cache", (f"{key}__helion__tuned4kv32",)),
                    (ref_name, (f"{key}__{ref}",))]
         stock = metrics(load(*systems[0][1]))
         if not stock:

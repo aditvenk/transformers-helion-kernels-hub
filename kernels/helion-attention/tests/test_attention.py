@@ -56,3 +56,27 @@ def test_decode_rows_on_cache_views(load, dtype, h, hkv, d, t, s, window):
     out = mod.gqa_attention(q, k, v, scale, window)
     tol = 2e-4 if dtype == torch.float32 else 2e-2
     torch.testing.assert_close(out.float(), reference(q, k, v, scale, window), rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("h,hkv,d,t,tol", [
+    (32, 8, 128, 1, 2e-4),    # attn_decode: float16 keys and values read into float32
+    (16, 8, 256, 2, 2e-4),
+    (32, 8, 128, 4, 5e-3),    # attn_split: queries rounded to float16 for the matrix units
+    (16, 8, 256, 16, 5e-3),
+    (32, 8, 128, 100, 5e-3),  # attn_rows
+])
+@pytest.mark.parametrize("window", [0, 64])
+def test_float16_cache_beside_float32_queries(load, h, hkv, d, t, tol, window):
+    """A float16 cache: float32 queries over float16 keys and values (views of a longer buffer, as the in-place
+    cache passes them) give float32 outputs, against the reference on the float16 values."""
+    mod = load("helion-attention")
+    torch.manual_seed(0)
+    s = 1100
+    q = torch.randn(h, t, d, device=DEV)
+    kb = torch.randn(hkv, s + 37, d, device=DEV).half()
+    vb = torch.randn(hkv, s + 37, d, device=DEV).half()
+    k, v = kb[:, :s], vb[:, :s]
+    scale = 1.0 / math.sqrt(d)
+    out = mod.gqa_attention(q, k, v, scale, window)
+    assert out.dtype == torch.float32
+    torch.testing.assert_close(out, reference(q, k, v, scale, window), rtol=tol, atol=tol)

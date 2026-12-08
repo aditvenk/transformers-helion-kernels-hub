@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import torch
+
 from .build import KERNELS_DIR, build_kernel
 
 __all__ = ["helionize", "helion_mapping", "load_kernel", "COVERED_NORMS", "cache"]
@@ -99,9 +101,21 @@ def add_pipeline_flush(model, every: int = 4) -> None:
         return
 
 
+def _kv_dtype(value, kv) -> torch.dtype | None:
+    """``helionize``'s ``kv_cache_dtype`` as the storage dtype for a float32 model (None: float32)."""
+    if isinstance(value, str):
+        if value == "auto":
+            return kv.default_dtype()
+        if value not in kv.DTYPES:
+            raise ValueError(f"kv_cache_dtype={value!r}: expected 'auto' or one of {sorted(kv.DTYPES)}")
+        return kv.DTYPES[value]
+    return None if value in (None, torch.float32) else value
+
+
 def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = True, attention: bool = True,
               gated_delta_net: bool = True, split: bool = True, keep_ggml: bool | None = None,
-              flush_every: int = 4, inplace_cache: bool = True, device: str = "mps"):
+              flush_every: int = 4, inplace_cache: bool = True, kv_cache_dtype: str | torch.dtype | None = "auto",
+              device: str = "mps"):
     """Kernelize ``model`` with Helion's layers and attention, in place; returns the model.
 
     - ``linears``: transformers' packed GGUF linears (``GgufLinear``: Q4_K, Q5_K, Q6_K) or Metal
@@ -116,8 +130,13 @@ def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = Tr
       kernelize would otherwise reset them to the model's PyTorch code).
     - ``flush_every``: commit the GPU's queue every N decoder layers (0: never).
     - ``inplace_cache``: ``DynamicCache`` keeps full and sliding-window layers in buffers that grow in place
-      (``cache.install``, process-wide) instead of concatenating, which copies the whole cache every forward.
-      Not a kernel: stock transformers gains the same from it.
+      (helion-attention's ``kv_cache.install``, process-wide) instead of concatenating, which copies the whole
+      cache every forward.  Logits are bitwise unchanged.
+    - ``kv_cache_dtype``: with Helion's attention and the in-place cache, the dtype a float32 model's cache
+      stores keys and values in: ``"float16"`` (half the bytes attention reads, as llama.cpp's default cache;
+      keys and values are rounded once, when written), ``"float32"`` (as computed), or ``"auto"`` (the
+      default): ``HELION_HUB_KV_CACHE_DTYPE``, float16 unless it says float32.  For this model only; models
+      that compute in bfloat16 or float16 keep their dtype.
     """
     from kernels import Mode, kernelize, replace_kernel_forward_from_hub, use_kernel_mapping
 
@@ -175,8 +194,8 @@ def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = Tr
     if flush_every:
         add_pipeline_flush(model, flush_every)
     if inplace_cache:
-        from . import cache
-
-        cache.install()
+        kv = load_kernel("helion-attention").kv_cache
+        kv.install()
+        kv.store_as(model, _kv_dtype(kv_cache_dtype, kv) if attention else None)
     model._helion_layers = dict(layers)
     return model

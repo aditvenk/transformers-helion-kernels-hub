@@ -41,7 +41,7 @@ Helion compiles the Metal kernels at run time, so one noarch variant serves ever
 |---|---|---|
 | `helion-gguf-linear` | `GgufLinear`, `GatedMLP` | transformers' packed GGUF linears (Q4_K, Q5_K, Q6_K) at every row count: one-row and two-row GEMV, matrix-unit tiles above; gate+up in one launch |
 | `helion-mlx-linear` | `MetalLinear`, `GatedMLP` | transformers' Metal affine 4-bit linears (mlx-lm's format, group 32/64/128) |
-| `helion-attention` | `helion_attention_forward`, `register` | attention interface: GQA rows, causal, sliding windows, split-KV for decode/verify; 1-4 rows (one token, up to 4 query heads per KV head) on a vector kernel, a SIMD group per row |
+| `helion-attention` | `helion_attention_forward`, `register`, `kv_cache` | attention interface: GQA rows, causal, sliding windows, split-KV for decode/verify; 1-4 rows (one token, up to 4 query heads per KV head) on a vector kernel, a SIMD group per row; float16 keys and values beside float32 queries. `kv_cache`: in-place cache layers, float16 storage for float32 models |
 | `helion-rmsnorm` | `RMSNorm`, `RMSNormZeroCentered`, `RMSNormFloatWeight` | Llama-style, zero-centered (Gemma 3, Qwen3.5) and float32-weight norms, each matching its class to the rounding |
 | `helion-gated-delta-net` | `Qwen3_5GatedDeltaNet` | Qwen3.5's linear-attention layers |
 
@@ -54,7 +54,7 @@ path.
 
 transformers' `DynamicCache` concatenates each layer's new keys and values onto its cache, so every
 forward copies the whole cache (Llama 3.1 8B GGUF in float32: 256 KB per cached token). `helionize`
-installs cache layers that write into buffers with spare room instead (`transformers_helion_kernels_hub.cache`:
+installs cache layers that write into buffers with spare room instead (helion-attention's `kv_cache`:
 `InPlaceLayer`, `InPlaceSlidingWindowLayer`; process-wide, `helionize(..., inplace_cache=False)` opts out),
 and `helion-attention` reads the buffers' views in place. Logits are bitwise identical. One new token over
 4096 cached tokens, the same helionized model with either cache (`bench/cache_swap.py`): 1.24x for Llama 3.1
@@ -62,6 +62,15 @@ GGUF, 1.17x for Gemma 3, 1.13x for Llama 3.1 mlx, 1.02x for Muse Glimmer (two KV
 attention function that copies its keys and values to contiguous tensors gains nothing: the Hub's
 `ggml-attn`, stock's attention on GGUF models, does (`bench/attn_strided.py`; the stock + in-place cache
 rows below); torch SDPA reads the views in place.
+
+**Float16 KV cache (default for float32 models).** transformers runs GGUF models in float32 and keeps their
+cache in float32; llama.cpp keeps its cache in float16 by default. `helionize` stores a float32 model's keys
+and values as float16: half the bytes attention reads and half the cache's memory (Llama 3.1 8B at 32K tokens:
+4.3 GB instead of 8.6 GB). Keys and values are rounded once, when written; `helion-attention` reads float16 keys
+and values beside float32 queries. Only for the helionized model (its forwards set the storage dtype; other
+models' caches keep theirs) and only for float32 models (bfloat16 mlx checkpoints keep bfloat16).
+`helionize(model, kv_cache_dtype="float32")` or `HELION_HUB_KV_CACHE_DTYPE=float32` keeps float32. Without
+`helionize`: `kv = kernels.get_kernel(...).kv_cache; kv.install(); kv.store_as(model, torch.float16)`.
 
 ## Configs and runtime autotuning
 
@@ -75,6 +84,7 @@ Each kernel ships tuned configs per device (`torch-ext/<package>/configs/<device
 | `HELION_HUB_AUTOTUNE_BUDGET_SECONDS=N` | wall-clock cap per autotune |
 | `HELION_HUB_CACHE` | where tuned configs are kept (default `~/.cache/helion-hub/<kernel>/<device>.json`) |
 | `HELION_HUB_SHIPPED_CONFIGS=0` | ignore the shipped tables (with an empty cache: the kernels' default configs) |
+| `HELION_HUB_KV_CACHE_DTYPE=float16` (default) / `float32` | the dtype `helionize` keeps a float32 model's KV cache in |
 | `HELION_HUB_LOG=1` | log each autotune and its time |
 
 Kernels that update a tensor in place (the Gated DeltaNet's states) are never tuned on live

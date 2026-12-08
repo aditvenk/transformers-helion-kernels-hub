@@ -7,4 +7,4 @@ version = 1
 license = "BSD-3-Clause"
 backends = ["metal"]
 python-depends = ["helion"]
-description = "Flash attention for transformers' attention interface: GQA rows, causal, optional sliding window; split-KV for decode and verify"
+description = "Flash attention for transformers' attention interface: GQA rows, causal, optional sliding window; split-KV for decode and verify; one token on the vector units; in-place KV cache layers with float16 storage"
