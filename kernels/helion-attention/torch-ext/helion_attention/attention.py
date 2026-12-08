@@ -12,8 +12,12 @@ dims are fixed with ``hl.specialize`` so MPP reads K and V as device views.
 
 - ``attn_rows``: one pass over the keys per tile of rows (prefill: many rows).
 - ``attn_split`` + ``attn_combine``: the keys split in chunks across threadgroups, each keeping
-  its own running max, sum and accumulator, merged afterwards (decode and verify: few rows, long
-  context).
+  its own running max, sum and accumulator, merged afterwards (verify: few rows, long context).
+- ``attn_decode`` + ``attn_merge``: the same split for up to ``DECODE_MAX_ROWS`` rows (one token
+  of a GQA group of up to 4 heads), on the vector units: a SIMD group per row, the head dim across
+  its lanes, so a row costs no matrix-unit tile rows it does not fill.  Its 64-key chunks are many
+  over a long cache; ``attn_merge`` reads a block of chunks at once where ``attn_combine`` (faster
+  for ``attn_split``'s fewer, larger chunks) reads one chunk after another.
 
 ``helion_attention_forward`` has transformers' attention-interface signature; register it with
 ``register()`` (``attn_implementation="helion"``) or load this kernel from the Hub with
@@ -156,6 +160,89 @@ def attn_combine(acc: torch.Tensor, m: torch.Tensor, l: torch.Tensor, q: torch.T
     return out
 
 
+@helion.kernel(backend="metal", static_shapes=False)
+def attn_decode(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, chunk: int, group: int, scale: float,
+                window: int):
+    """``attn_split`` for few rows, on the vector units: same arguments and partial results.
+
+    The keys of a chunk are dealt to ``block_w`` slots, each keeping its own running max, sum
+    and accumulator, merged at the chunk's end; a key's score reduces over the head dim, which
+    the config lays across a SIMD group's lanes.  The default config gives each row its own SIMD
+    group and puts the slots in one thread, which the compiler then walks one key after another
+    over one set of registers: per key, a dot product across the lanes and one update of the
+    row's softmax (MLX's ``sdpa_vector`` in Helion)."""
+    hkv, rows, d = q.size()
+    s = k.size(1)
+    d = hl.specialize(d)
+    hkv = hl.specialize(hkv)
+    rows = hl.specialize(rows)
+    chunk = hl.specialize(chunk)
+    group = hl.specialize(group)
+    hl.specialize(q.stride(1))
+    hl.specialize(q.stride(2))
+    hl.specialize(k.stride(1))
+    hl.specialize(k.stride(2))
+    hl.specialize(v.stride(1))
+    hl.specialize(v.stride(2))
+    t = rows // group
+    nchunks = (s + chunk - 1) // chunk
+    acc_out = torch.empty([nchunks, hkv, rows, d], dtype=F32, device=q.device)
+    m_out = torch.empty([nchunks, hkv, rows], dtype=F32, device=q.device)
+    l_out = torch.empty([nchunks, hkv, rows], dtype=F32, device=q.device)
+    block_w = hl.register_block_size(1, 64)
+    for tile_c, tile_b, tile_m in hl.tile([nchunks, hkv, rows], block_size=[1, 1, None]):
+        qq = q[tile_b, tile_m, :].to(F32) * scale
+        qpos = (s - t) + tile_m.index // group  # the last key each row sees
+        m_i = hl.full([tile_b, tile_m, block_w], -1e30, dtype=F32)
+        l_i = hl.zeros([tile_b, tile_m, block_w], dtype=F32)
+        acc = hl.zeros([tile_b, tile_m, block_w, d], dtype=F32)
+        for tile_n in hl.tile(tile_c.begin * chunk, torch.sym_min(s, (tile_c.begin + 1) * chunk), block_size=block_w):
+            kk = k[tile_b, tile_n, :].to(F32)
+            vv = v[tile_b, tile_n, :].to(F32)
+            qk = torch.sum(qq[:, :, None, :] * kk[:, None, :, :], -1)
+            seen = (tile_n.index[None, None, :] <= qpos[None, :, None]) & (
+                tile_n.index[None, None, :] > qpos[None, :, None] - window
+            )
+            qk = torch.where(seen, qk, float("-inf"))
+            m_new = torch.maximum(m_i, qk)
+            p = torch.exp2(qk - m_new)
+            alpha = torch.exp2(m_i - m_new)
+            l_i = l_i * alpha + p
+            acc = acc * alpha[:, :, :, None] + p[:, :, :, None] * vv[:, None, :, :]
+            m_i = m_new
+        mx = torch.amax(m_i, -1)
+        corr = torch.exp2(m_i - mx[:, :, None])
+        acc_out[tile_c, tile_b, tile_m, :] = torch.sum(acc * corr[:, :, :, None], 2)[None, :, :, :]
+        m_out[tile_c, tile_b, tile_m] = mx[None, :, :]
+        l_out[tile_c, tile_b, tile_m] = torch.sum(l_i * corr, -1)[None, :, :]
+    return acc_out, m_out, l_out
+
+
+@helion.kernel(backend="metal", static_shapes=False)
+def attn_merge(acc: torch.Tensor, m: torch.Tensor, l: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
+    """Merge the chunks' partials: [C, HKV, R, D], [C, HKV, R] x 2 -> [HKV, R, D] in q's dtype (q is
+    not read).  A block of chunks at a time, its loads issued together: a merge chunk after chunk
+    waits on each chunk's loads in turn."""
+    c, hkv, rows, d = acc.size()
+    d = hl.specialize(d)
+    hkv = hl.specialize(hkv)
+    out = torch.empty_like(q)
+    for tile_b, tile_m, tile_d in hl.tile([hkv, rows, d], block_size=[1, 1, None]):
+        mx = hl.full([tile_b, tile_m], -1e30, dtype=F32)
+        den = hl.zeros([tile_b, tile_m], dtype=F32)
+        num = hl.zeros([tile_b, tile_m, tile_d], dtype=F32)
+        for tile_c in hl.tile(c):
+            mc = m[tile_c, tile_b, tile_m]
+            new = torch.maximum(mx, torch.amax(mc, 0))
+            a = torch.exp2(mx - new)
+            w = torch.exp2(mc - new[None, :, :])
+            den = den * a + torch.sum(w * l[tile_c, tile_b, tile_m], 0)
+            num = num * a[:, :, None] + torch.sum(w[:, :, :, None] * acc[tile_c, tile_b, tile_m, tile_d], 0)
+            mx = new
+        out[tile_b, tile_m, tile_d] = (num / den[:, :, None]).to(out.dtype)
+    return out
+
+
 NATIVE_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
 
 
@@ -176,8 +263,9 @@ def _spec(a) -> tuple:
     return a if isinstance(a, int) else type(a).__name__
 
 
-def _run(kernel, args, key, default):
-    memo = tuple(_spec(a) for a in args)
+def _run(kernel, args, key, default, hkv):
+    # the kernels specialize on the key/value heads, which neither the key nor _spec records
+    memo = (hkv, *(_spec(a) for a in args))
     fn = COMPILER.compiled(kernel, args, key, [default], memo=memo)
     return fn(*args)
 
@@ -193,8 +281,15 @@ def split_plan(rows: int, s: int, d: int, g: int, dtype: torch.dtype) -> tuple[i
     return chunk, {"block_sizes": [1, bm, bn], "num_warps": nw, "metal_matmul": "mpp"}
 
 
-#: (rows, s, d, g, dtype) -> (chunk, config), consulted before ``split_plan`` (bench/attn_t1_tune.py sets it)
-PLAN_OVERRIDE = None
+DECODE_MAX_ROWS = 4  # attn_decode up to here: beyond it attn_split fills its 8-row matrix-unit tiles
+DECODE_CHUNK = 64
+MERGE_CONFIG = {"block_sizes": [32, 16], "num_warps": 4}
+
+
+def decode_plan(rows: int) -> tuple[int, dict]:
+    """Key chunk and ``attn_decode`` config: a SIMD group per row, the slots walked in one thread."""
+    bm = 1 << (rows - 1).bit_length()
+    return DECODE_CHUNK, {"block_sizes": [8, bm], "num_threads": [1, bm], "num_warps": bm}
 
 
 def gqa_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: float, window: int = 0) -> torch.Tensor:
@@ -208,18 +303,19 @@ def gqa_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: floa
     sc = scale * LOG2E
     win = window if window and window > 0 else NO_WINDOW
     dt = str(q.dtype).removeprefix("torch.")
-    if rows <= SPLIT_MAX_ROWS:
-        plan = PLAN_OVERRIDE(rows, s, d, g, q.dtype) if PLAN_OVERRIDE is not None else None
-        chunk, cfg = plan if plan is not None else split_plan(rows, s, d, g, q.dtype)
-        bm = cfg["block_sizes"][1]
-        tag = f"rows{bm}|d{d}|g{g}|c{chunk}|{dt}"
-        if plan is not None:  # an override's config is its own: keyed apart from the tables' entries
-            tag += "|" + ",".join(f"{key}={value}" for key, value in sorted(cfg.items()))
-        acc, m, l = _run(attn_split, (qr, k, v, chunk, g, sc, win), f"attn_split|{tag}", cfg)
-        out = _run(attn_combine, (acc, m, l, qr), f"attn_combine|{tag}", {"block_sizes": [1, 1], "num_warps": 4})
+    if rows <= DECODE_MAX_ROWS:
+        chunk, cfg = decode_plan(rows)
+        tag = f"rows{rows}|d{d}|g{g}|c{chunk}|{dt}"  # rows exactly: attn_decode specializes on them
+        acc, m, l = _run(attn_decode, (qr, k, v, chunk, g, sc, win), f"attn_decode|{tag}", cfg, hkv)
+        out = _run(attn_merge, (acc, m, l, qr), f"attn_merge|d{d}|{dt}", MERGE_CONFIG, hkv)
+    elif rows <= SPLIT_MAX_ROWS:
+        chunk, cfg = split_plan(rows, s, d, g, q.dtype)
+        tag = f"rows{cfg['block_sizes'][1]}|d{d}|g{g}|c{chunk}|{dt}"
+        acc, m, l = _run(attn_split, (qr, k, v, chunk, g, sc, win), f"attn_split|{tag}", cfg, hkv)
+        out = _run(attn_combine, (acc, m, l, qr), f"attn_combine|{tag}", {"block_sizes": [1, 1], "num_warps": 4}, hkv)
     else:
         out = _run(attn_rows, (qr, k, v, g, sc, win), f"attn_rows|d{d}|g{g}|{dt}",
-                   {"block_sizes": [1, 16, 64], "num_warps": 8, "metal_matmul": "mpp"})
+                   {"block_sizes": [1, 16, 64], "num_warps": 8, "metal_matmul": "mpp"}, hkv)
     if t == 1:
         return out.view(1, h, d)
     return out.view(hkv, t, g, d).permute(1, 0, 2, 3).reshape(t, h, d)

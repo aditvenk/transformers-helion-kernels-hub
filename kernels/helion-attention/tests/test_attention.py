@@ -36,3 +36,23 @@ def test_attention_matches_masked_softmax(load, h, hkv, d, t, s, window):
     scale = 1.0 / math.sqrt(d)
     out = mod.gqa_attention(q, k, v, scale, window)
     torch.testing.assert_close(out, reference(q, k, v, scale, window), rtol=2e-4, atol=2e-4)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("h,hkv,d,t", [(32, 8, 128, 1), (16, 8, 256, 1), (16, 8, 256, 2), (24, 8, 128, 1)])
+@pytest.mark.parametrize("s", [5, 300, 1100])
+@pytest.mark.parametrize("window", [0, 64])
+def test_decode_rows_on_cache_views(load, dtype, h, hkv, d, t, s, window):
+    """Up to DECODE_MAX_ROWS rows (one token of GQA groups of 4, 2 and 3 heads, two tokens of 2) go
+    to attn_decode; keys and values are views of a longer cache buffer, as the in-place cache passes."""
+    mod = load("helion-attention")
+    assert t * h // hkv <= mod.attention.DECODE_MAX_ROWS
+    torch.manual_seed(0)
+    q = torch.randn(h, t, d, device=DEV, dtype=dtype)
+    kb = torch.randn(hkv, s + 37, d, device=DEV, dtype=dtype)
+    vb = torch.randn(hkv, s + 37, d, device=DEV, dtype=dtype)
+    k, v = kb[:, :s], vb[:, :s]
+    scale = 1.0 / math.sqrt(d)
+    out = mod.gqa_attention(q, k, v, scale, window)
+    tol = 2e-4 if dtype == torch.float32 else 2e-2
+    torch.testing.assert_close(out.float(), reference(q, k, v, scale, window), rtol=tol, atol=tol)

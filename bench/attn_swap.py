@@ -1,6 +1,7 @@
 """Which attention kernel the one-token (and few-token) forwards would want: the same helionized model with its
 attention function switched between Helion's kernels and the stock kernels (ggml's vector kernel, torch SDPA),
-timed in one process (paired) at several cache depths.
+timed in one process (paired, interleaved, each forward after ~20 ms of GPU work so it starts at full clock;
+the median of the repetitions) at several cache depths.
 
   python bench/attn_swap.py --model llama31-gguf [--depths 1024,4096] [--ts 1,2,4]
 """
@@ -10,6 +11,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -64,7 +66,7 @@ def main() -> None:
     ap.add_argument("--model", required=True)
     ap.add_argument("--depths", default="1024,4096")
     ap.add_argument("--ts", default="1,2,4")
-    ap.add_argument("--reps", type=int, default=5)
+    ap.add_argument("--reps", type=int, default=11)
     ap.add_argument("--inplace-cache", action="store_true")
     args = ap.parse_args()
     if args.inplace_cache:
@@ -82,13 +84,21 @@ def main() -> None:
     ALL_MASK_ATTENTION_FUNCTIONS.register("swap", sdpa_mask)
     model.set_attn_implementation("swap")
     ids = tok(run_model.FILLER * 400, return_tensors="pt")["input_ids"].to(model.device)
+    cond = torch.randn(4096, 4096, device=model.device, dtype=torch.float16)
+
+    def condition():
+        """~20 ms of GPU work right before a timed forward, so each starts at full clock."""
+        for _ in range(6):
+            cond @ cond
+        torch.mps.synchronize()
+
     res = []
     for depth in [int(x) for x in args.depths.split(",")]:
         current["fn"] = impls["helion"]
         base = run_model._cache_of(model(ids[:, :depth], use_cache=True, logits_to_keep=1))
         rest = ids[:, depth:]
         for t in [int(x) for x in args.ts.split(",")]:
-            best = {name: 1e9 for name in impls}
+            times = {name: [] for name in impls}
             for name, fn in impls.items():  # warm-up: compiles
                 current["fn"] = fn
                 model(rest[:, :t], past_key_values=copy.deepcopy(base), use_cache=True)
@@ -98,10 +108,12 @@ def main() -> None:
                     current["fn"] = fn
                     cache = copy.deepcopy(base)
                     torch.mps.synchronize()
+                    condition()
                     t0 = time.perf_counter()
                     model(rest[:, :t], past_key_values=cache, use_cache=True)
                     torch.mps.synchronize()
-                    best[name] = min(best[name], (time.perf_counter() - t0) * 1e3)
+                    times[name].append((time.perf_counter() - t0) * 1e3)
+            best = {name: statistics.median(v) for name, v in times.items()}
             res.append(dict(depth=depth, t=t, ms=best))
             print(f"{args.model} depth {depth:5d} T={t:2d}: " + "  ".join(f"{k} {v:6.2f} ms" for k, v in best.items()),
                   flush=True)
