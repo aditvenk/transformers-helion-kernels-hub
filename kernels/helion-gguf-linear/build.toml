@@ -1,0 +1,10 @@
+# kernel-builder style manifest of a noarch (Python-only) kernel: Helion compiles the Metal
+# kernels at run time, so there is nothing to compile ahead of time and one variant per
+# backend (build/torch-<backend>) serves every Torch version.
+[general]
+name = "helion-gguf-linear"
+version = 1
+license = "BSD-3-Clause"
+backends = ["metal"]
+python-depends = ["helion"]
+description = "Q4_K / Q5_K / Q6_K matmuls on transformers' packed GGUF weights (GgufLinear), and a gated MLP with gate and up in one launch"

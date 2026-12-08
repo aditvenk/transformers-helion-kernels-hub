@@ -1,0 +1,10 @@
+# kernel-builder style manifest of a noarch (Python-only) kernel: Helion compiles the Metal
+# kernels at run time, so there is nothing to compile ahead of time and one variant per
+# backend (build/torch-<backend>) serves every Torch version.
+[general]
+name = "helion-attention"
+version = 1
+license = "BSD-3-Clause"
+backends = ["metal"]
+python-depends = ["helion"]
+description = "Flash attention for transformers' attention interface: GQA rows, causal, optional sliding window; split-KV for decode and verify"

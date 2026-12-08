@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "transformers-helion-kernels-hub"
+version = "0.1.0"
+description = "Helion kernels for Hugging Face transformers, packaged as Hugging Face Hub kernels, with helionize()"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "BSD-3-Clause" }
+dependencies = ["torch>=2.15", "transformers>=5.26", "kernels>=0.19", "helion", "safetensors", "huggingface_hub"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120

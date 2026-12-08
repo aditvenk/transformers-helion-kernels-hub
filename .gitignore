@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+kernels/*/build/
+.logs/
+results/*.log
+results/*smoke*.json

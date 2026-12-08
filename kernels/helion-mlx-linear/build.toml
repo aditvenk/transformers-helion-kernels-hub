@@ -1,0 +1,10 @@
+# kernel-builder style manifest of a noarch (Python-only) kernel: Helion compiles the Metal
+# kernels at run time, so there is nothing to compile ahead of time and one variant per
+# backend (build/torch-<backend>) serves every Torch version.
+[general]
+name = "helion-mlx-linear"
+version = 1
+license = "BSD-3-Clause"
+backends = ["metal"]
+python-depends = ["helion"]
+description = "4-bit affine matmuls on transformers' Metal quantization (MetalLinear: mlx-lm's 4-bit checkpoints), and a gated MLP with gate and up in one launch"
