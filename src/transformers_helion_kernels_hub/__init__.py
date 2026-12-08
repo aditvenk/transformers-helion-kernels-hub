@@ -23,7 +23,7 @@ from pathlib import Path
 
 from .build import KERNELS_DIR, build_kernel
 
-__all__ = ["helionize", "helion_mapping", "load_kernel", "COVERED_NORMS"]
+__all__ = ["helionize", "helion_mapping", "load_kernel", "COVERED_NORMS", "cache"]
 
 #: transformers norm classes -> the helion-rmsnorm layer with their exact semantics
 COVERED_NORMS = {
@@ -101,7 +101,7 @@ def add_pipeline_flush(model, every: int = 4) -> None:
 
 def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = True, attention: bool = True,
               gated_delta_net: bool = True, split: bool = True, keep_ggml: bool | None = None,
-              flush_every: int = 4, device: str = "mps"):
+              flush_every: int = 4, inplace_cache: bool = True, device: str = "mps"):
     """Kernelize ``model`` with Helion's layers and attention, in place; returns the model.
 
     - ``linears``: transformers' packed GGUF linears (``GgufLinear``: Q4_K, Q5_K, Q6_K) or Metal
@@ -115,6 +115,9 @@ def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = Tr
     - ``keep_ggml``: a GGUF model's other layers keep transformers' ggml kernels (default: yes;
       kernelize would otherwise reset them to the model's PyTorch code).
     - ``flush_every``: commit the GPU's queue every N decoder layers (0: never).
+    - ``inplace_cache``: ``DynamicCache`` keeps full and sliding-window layers in buffers that grow in place
+      (``cache.install``, process-wide) instead of concatenating, which copies the whole cache every forward.
+      Not a kernel: stock transformers gains the same from it.
     """
     from kernels import Mode, kernelize, replace_kernel_forward_from_hub, use_kernel_mapping
 
@@ -171,5 +174,9 @@ def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = Tr
         model.set_attn_implementation("helion")
     if flush_every:
         add_pipeline_flush(model, flush_every)
+    if inplace_cache:
+        from . import cache
+
+        cache.install()
     model._helion_layers = dict(layers)
     return model

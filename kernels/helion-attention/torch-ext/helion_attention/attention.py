@@ -157,6 +157,15 @@ def attn_combine(acc: torch.Tensor, m: torch.Tensor, l: torch.Tensor, q: torch.T
 
 
 NATIVE_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
+
+
+def _rows(t: torch.Tensor) -> torch.Tensor:
+    """``t`` [H, S, D] as the kernels read it: each head's rows contiguous.  A view of the first ``S`` slots of a
+    longer cache buffer qualifies and is read in place (its stride over heads is not compiled in); anything else is
+    copied."""
+    if t.stride(-1) == 1 and t.stride(-2) == t.shape[-1]:
+        return t
+    return t.contiguous()
 SPLIT_MAX_ROWS = 96  # split-KV up to this many rows (16 tokens x 6 heads)
 
 
@@ -173,6 +182,21 @@ def _run(kernel, args, key, default):
     return fn(*args)
 
 
+def split_plan(rows: int, s: int, d: int, g: int, dtype: torch.dtype) -> tuple[int, dict]:
+    """Key chunk and ``attn_split`` config for ``rows`` query rows over ``s`` keys."""
+    bm = 8 if rows <= 8 else (16 if rows <= 16 else 32)
+    nw = 4 if rows <= 8 else 8
+    if rows <= 8:
+        chunk, bn = (64 if s <= 2048 else 256), 64
+    else:
+        chunk, bn = (64 if s <= 2048 and rows <= 48 else 128), 32
+    return chunk, {"block_sizes": [1, bm, bn], "num_warps": nw, "metal_matmul": "mpp"}
+
+
+#: (rows, s, d, g, dtype) -> (chunk, config), consulted before ``split_plan`` (bench/attn_t1_tune.py sets it)
+PLAN_OVERRIDE = None
+
+
 def gqa_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: float, window: int = 0) -> torch.Tensor:
     """q [H, T, D], k/v [HKV, S, D] (causal, the queries are the last T keys; ``window`` > 0 a
     sliding window) -> [T, H, D]."""
@@ -185,15 +209,13 @@ def gqa_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: floa
     win = window if window and window > 0 else NO_WINDOW
     dt = str(q.dtype).removeprefix("torch.")
     if rows <= SPLIT_MAX_ROWS:
-        bm = 8 if rows <= 8 else (16 if rows <= 16 else 32)
-        nw = 4 if rows <= 8 else 8
-        if rows <= 8:
-            chunk, bn = (64 if s <= 2048 else 256), 64
-        else:
-            chunk, bn = (64 if s <= 2048 and rows <= 48 else 128), 32
+        plan = PLAN_OVERRIDE(rows, s, d, g, q.dtype) if PLAN_OVERRIDE is not None else None
+        chunk, cfg = plan if plan is not None else split_plan(rows, s, d, g, q.dtype)
+        bm = cfg["block_sizes"][1]
         tag = f"rows{bm}|d{d}|g{g}|c{chunk}|{dt}"
-        acc, m, l = _run(attn_split, (qr, k, v, chunk, g, sc, win), f"attn_split|{tag}",
-                         {"block_sizes": [1, bm, bn], "num_warps": nw, "metal_matmul": "mpp"})
+        if plan is not None:  # an override's config is its own: keyed apart from the tables' entries
+            tag += "|" + ",".join(f"{key}={value}" for key, value in sorted(cfg.items()))
+        acc, m, l = _run(attn_split, (qr, k, v, chunk, g, sc, win), f"attn_split|{tag}", cfg)
         out = _run(attn_combine, (acc, m, l, qr), f"attn_combine|{tag}", {"block_sizes": [1, 1], "num_warps": 4})
     else:
         out = _run(attn_rows, (qr, k, v, g, sc, win), f"attn_rows|d{d}|g{g}|{dt}",
@@ -217,7 +239,7 @@ def helion_attention_forward(module, query, key, value, attention_mask, scaling=
                                       sliding_window=sliding_window, softcap=softcap, **kwargs)
     scale = scaling if scaling is not None else 1.0 / math.sqrt(d)
     if query.dtype in NATIVE_DTYPES:
-        q, k, v = query[0].contiguous(), key[0].contiguous(), value[0].contiguous()
+        q, k, v = query[0].contiguous(), _rows(key[0]), _rows(value[0])
     else:
         q, k, v = query[0].float().contiguous(), key[0].float().contiguous(), value[0].float().contiguous()
     out = gqa_attention(q, k, v, scale, sliding_window or 0)
