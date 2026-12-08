@@ -11,7 +11,8 @@ kernels, so a call launches no host-side preparation.  The strides of the operan
 dims are fixed with ``hl.specialize`` so MPP reads K and V as device views.  Keys and values may
 be float16 beside float32 queries (a float16 KV cache, ``kv_cache``): ``attn_decode`` reads them
 into float32; ``attn_split`` and ``attn_rows`` round the queries to float16 for the matrix units'
-float16 products, accumulated in float32.
+float16 products, accumulated in float32, as llama.cpp's attention does over a float16 cache
+(float32 key and value tiles would not fit the matrix-unit staging in threadgroup memory).
 
 - ``attn_rows``: one pass over the keys per tile of rows (prefill: many rows).
 - ``attn_split`` + ``attn_combine``: the keys split in chunks across threadgroups, each keeping
