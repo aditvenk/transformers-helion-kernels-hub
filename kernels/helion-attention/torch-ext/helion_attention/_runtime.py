@@ -17,6 +17,8 @@ Environment:
 - ``HELION_HUB_AUTOTUNE_EFFORT``: ``none`` (default), ``quick`` or ``full``.
 - ``HELION_HUB_AUTOTUNE_BUDGET_SECONDS``: wall-clock budget of one autotune (default: none).
 - ``HELION_HUB_CACHE``: where tuned configs are kept (default ``~/.cache/helion-hub``).
+- ``HELION_HUB_SHIPPED_CONFIGS``: ``0`` ignores the shipped tables (with an empty cache: what a model
+  whose shapes are in no table gets).
 - ``HELION_HUB_LOG``: ``1`` prints each autotune and its time to stderr.
 
 This file is shared by every kernel of transformers-helion-kernels-hub (``common/_runtime.py``,
@@ -96,7 +98,8 @@ class ConfigTables:
 
     def shipped(self) -> dict:
         if self._shipped is None:
-            self._shipped = self._read(self.shipped_path)
+            off = os.environ.get("HELION_HUB_SHIPPED_CONFIGS", "1").strip() == "0"
+            self._shipped = {} if off else self._read(self.shipped_path)
         return self._shipped
 
     def cache(self) -> dict:

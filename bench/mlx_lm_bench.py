@@ -3,8 +3,8 @@
   ~/github/muse-glimmer-et-helion/work/venv-mlx/bin/python bench/mlx_lm_bench.py --repo mlx-community/Meta-Llama-3.1-8B-Instruct-4bit --name llama31-mlx
 
 Measures what run_model.py measures: decode (greedy steps, synced per token, after a short
-prompt), a verify sweep (one forward of T tokens over a 1024-token cache, T = 1, 2, 4, 8, 16) and
-prefill (512 and 2048 tokens).  Writes ``results/<name>__mlxlm.json``.
+prompt), a verify sweep (one forward of T tokens over a 1024-token cache, T = 1, 2, 4, 8, 16; T = 1, 4
+over a ``--deep``-token cache) and prefill (512 and 2048 tokens).  Writes ``results/<name>__mlxlm.json``.
 """
 
 from __future__ import annotations
@@ -37,9 +37,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
     ap.add_argument("--name", required=True)
+    ap.add_argument("--deep", type=int, default=4096, help="also verify T = 1, 4 over a cache this deep (0: no)")
     args = ap.parse_args()
     model, tok = load(args.repo)
-    ids = mx.array(tok.encode(FILLER * 120))
+    ids = mx.array(tok.encode(FILLER * (max(args.deep, 1024) // 20 + 40)))
     res = {"model": args.name, "engine": "mlx-lm", "prefill": [], "verify": []}
     mx.eval(model(ids[None, :16], cache=make_prompt_cache(model)))
     cache = make_prompt_cache(model)
@@ -55,19 +56,26 @@ def main() -> None:
         mx.eval(nxt)
     res["decode_ms_per_token"] = (time.perf_counter() - t) / steps * 1e3
     print(f"[mlx-lm] decode {res['decode_ms_per_token']:.1f} ms/token", flush=True)
-    base = make_prompt_cache(model)
-    mx.eval(model(ids[None, :1024], cache=base))
-    mx.eval([c.state for c in base])
-    for t_ in (1, 2, 4, 8, 16):
-        best = 1e9
-        for _ in range(3):
-            c = copy.deepcopy(base)
-            mx.eval([s.state for s in c])
-            t0 = time.perf_counter()
-            mx.eval(model(ids[None, 1024:1024 + t_], cache=c))
-            best = min(best, time.perf_counter() - t0)
-        res["verify"].append(dict(t=t_, ms=best * 1e3))
-        print(f"[mlx-lm] verify T={t_:3d}: {best * 1e3:8.1f} ms", flush=True)
+    def verify(depth, ts):
+        base = make_prompt_cache(model)
+        mx.eval(model(ids[None, :depth], cache=base))
+        mx.eval([c.state for c in base])
+        rows = []
+        for t_ in ts:
+            best = 1e9
+            for _ in range(3):
+                c = copy.deepcopy(base)
+                mx.eval([s.state for s in c])
+                t0 = time.perf_counter()
+                mx.eval(model(ids[None, depth:depth + t_], cache=c))
+                best = min(best, time.perf_counter() - t0)
+            rows.append(dict(t=t_, ms=best * 1e3))
+            print(f"[mlx-lm] verify depth {depth} T={t_:3d}: {best * 1e3:8.1f} ms", flush=True)
+        return rows
+
+    res["verify"] = verify(1024, (1, 2, 4, 8, 16))
+    if args.deep:
+        res["verify_deep"] = dict(prompt=args.deep, rows=verify(args.deep, (1, 4)))
     for n in (512, 2048):
         def run():
             c = make_prompt_cache(model)

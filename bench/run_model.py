@@ -176,9 +176,23 @@ def main() -> None:
     ap.add_argument("--verify-prompt", type=int, default=1024)
     ap.add_argument("--ts", default="1,2,4,8,16")
     ap.add_argument("--prefill", default="512")
+    ap.add_argument("--deep", type=int, default=0, help="also verify over a cache this deep (0: no)")
+    ap.add_argument("--deep-ts", default="1,4")
+    ap.add_argument("--cache", default="default", choices=["default", "inplace", "concat"],
+                    help="KV cache layers: helionize's default (in place for helion), or forced either way")
     ap.add_argument("--tag", default="")
     args = ap.parse_args()
     tok, model, info = load(args.model, args.mode)
+    from transformers import cache_utils
+
+    from transformers_helion_kernels_hub import cache as inplace
+
+    if args.cache == "inplace":
+        inplace.install()
+    elif args.cache == "concat":
+        inplace.uninstall()
+    info["cache"] = "in place" if cache_utils.DYNAMIC_LAYER_TYPE_MAPPING["full_attention"] is inplace.InPlaceLayer \
+        else "concat"
     effort = os.environ.get("HELION_HUB_AUTOTUNE_EFFORT", "none")
     res = dict(model=args.model, mode=args.mode, effort=effort, torch=torch.__version__, **info,
                layers=getattr(model, "_helion_layers", {}))
@@ -190,6 +204,8 @@ def main() -> None:
               f"{g['decode_ms_per_token']:.1f} ms/token; text {g['text'][:120]!r}", flush=True)
     if args.ts:
         res["verify"] = verify(tok, model, args.verify_prompt, [int(v) for v in args.ts.split(",")])
+    if args.deep:
+        res["verify_deep"] = verify(tok, model, args.deep, [int(v) for v in args.deep_ts.split(",")])
     res["prefill"] = []
     for n in [int(v) for v in args.prefill.split(",") if v]:
         p = prefill(tok, model, n)

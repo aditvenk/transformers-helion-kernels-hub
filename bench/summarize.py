@@ -19,6 +19,8 @@ MODELS = [
     ("glimmer-mlx", "Muse Glimmer 30B, mlx 4-bit", "mlxlm", "mlx-lm"),
 ]
 TS = [1, 2, 4, 8, 16]
+DTS = [1, 4]
+KEYS = ["decode", *[f"T{t}" for t in TS], *[f"D{t}" for t in DTS], "pp512", "pp2048"]
 
 
 def load(*names: str):
@@ -42,6 +44,8 @@ def metrics(r: dict) -> dict:
     rows = r["verify"]["rows"] if isinstance(r.get("verify"), dict) else r.get("verify", [])
     for row in rows:
         out[f"T{row['t']}"] = row["ms"]
+    for row in (r.get("verify_deep") or {}).get("rows", []):
+        out[f"D{row['t']}"] = row["ms"]
     for p in r.get("prefill", []):
         out[f"pp{p['tokens']}"] = p["tokens_per_s"]
     return out
@@ -49,7 +53,7 @@ def metrics(r: dict) -> dict:
 
 def speedups(base: dict, cur: dict) -> list[str]:
     cells = []
-    for key in ["decode", *[f"T{t}" for t in TS], "pp512", "pp2048"]:
+    for key in KEYS:
         if key not in base or key not in cur:
             cells.append("–")
         elif key.startswith("pp"):
@@ -63,33 +67,35 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--effort", default="quick")
     args = ap.parse_args()
-    head = "| | decode | verify T=1 | T=2 | T=4 | T=8 | T=16 | prefill 512 | prefill 2048 |\n|---|" + "---|" * 8
+    head = ("| | decode | verify T=1 | T=2 | T=4 | T=8 | T=16 | T=1, 4096 cached | T=4, 4096 cached | prefill 512 "
+            "| prefill 2048 |\n|---|" + "---|" * 10)
     lines, raw = [], []
     for key, title, ref, ref_name in MODELS:
-        stock = metrics(load(f"{key}__stock__final", f"{key}__stock"))
+        systems = [("stock transformers", (f"{key}__stock__final2", f"{key}__stock__final", f"{key}__stock")),
+                   ("stock + in-place KV cache", (f"{key}__stock__inplace2",)),
+                   ("Helion, kernel defaults", (f"{key}__helion__default2", f"{key}__helion__default")),
+                   (f"Helion, autotuned configs ({args.effort})", (f"{key}__helion__tuned2", f"{key}__helion__tuned",
+                                                                   f"{key}__helion__{args.effort}")),
+                   (ref_name, (f"{key}__{ref}",))]
+        stock = metrics(load(*systems[0][1]))
         if not stock:
             continue
         lines += [f"**{title}** (1.00x = stock transformers)", "", head]
-        for label, names in [("Helion, kernel defaults", (f"{key}__helion__default", f"{key}__helion__none")),
-                             (f"Helion, autotuned configs ({args.effort})", (f"{key}__helion__tuned", f"{key}__helion__{args.effort}")),
-                             (ref_name, (f"{key}__{ref}",))]:
+        for label, names in systems[1:]:
             cur = metrics(load(*names))
             if cur:
                 lines.append(f"| {label} | " + " | ".join(speedups(stock, cur)) + " |")
         lines.append("")
-        for label, names in [("stock transformers", (f"{key}__stock__final", f"{key}__stock")),
-                             ("Helion, kernel defaults", (f"{key}__helion__default", f"{key}__helion__none")),
-                             (f"Helion, autotuned ({args.effort})", (f"{key}__helion__tuned", f"{key}__helion__{args.effort}")),
-                             (ref_name, (f"{key}__{ref}",))]:
+        for label, names in systems:
             m = metrics(load(*names))
             if m:
-                cells = [f"{m[k]:.1f}" if k in m else "–" for k in ["decode", *[f"T{t}" for t in TS]]]
+                cells = [f"{m[k]:.1f}" if k in m else "–" for k in KEYS[:-2]]
                 cells += [f"{m[k]:.0f}" if k in m else "–" for k in ("pp512", "pp2048")]
                 raw.append(f"| {title} | {label} | " + " | ".join(cells) + " |")
     print("\n".join(lines))
     print("Raw: decode and verify in ms, prefill in tokens/s.\n")
-    print("| model | engine | decode | T=1 | T=2 | T=4 | T=8 | T=16 | prefill 512 | prefill 2048 |\n|---|---|"
-          + "---|" * 8)
+    print("| model | engine | decode | T=1 | T=2 | T=4 | T=8 | T=16 | T=1, 4096 | T=4, 4096 | prefill 512 | prefill 2048 |"
+          "\n|---|---|" + "---|" * 10)
     print("\n".join(raw))
 
 
