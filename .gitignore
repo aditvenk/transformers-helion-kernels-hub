@@ -4,3 +4,4 @@ kernels/*/build/
 .logs/
 results/*.log
 results/*smoke*.json
+results/logits/
