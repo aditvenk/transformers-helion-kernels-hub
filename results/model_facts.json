@@ -1,0 +1,80 @@
+{
+ "llama31-gguf": {
+  "bytes": 4920739232,
+  "layers": 32,
+  "heads": 32,
+  "kv": 8,
+  "head_dim": 128,
+  "hidden": 4096,
+  "inter": 14336,
+  "sliding": null,
+  "layer_types": [],
+  "vocab": 128256,
+  "act": "silu",
+  "tensor_bytes_by_type": {
+   "F32": 1065216,
+   "Q4_K": 3655139328,
+   "Q6_K": 1256693760
+  }
+ },
+ "gemma3-gguf": {
+  "bytes": 7300778336,
+  "layers": 48,
+  "heads": 16,
+  "kv": 8,
+  "head_dim": 256,
+  "hidden": 3840,
+  "inter": 15360,
+  "sliding": 1024,
+  "layer_types": [
+   "full_attention",
+   "sliding_attention"
+  ],
+  "vocab": 262208,
+  "act": "gelu_pytorch_tanh",
+  "tensor_bytes_by_type": {
+   "F32": 3062784,
+   "Q6_K": 2142000000,
+   "Q4_K": 5149163520
+  }
+ },
+ "llama31-mlx": {
+  "bytes": 4517488999,
+  "layers": 32,
+  "heads": 32,
+  "kv": 8,
+  "head_dim": 128,
+  "hidden": 4096,
+  "inter": 14336,
+  "sliding": null,
+  "layer_types": [],
+  "vocab": 128256,
+  "act": "silu",
+  "quant": {
+   "group_size": 64,
+   "bits": 4
+  }
+ },
+ "glimmer-mlx": {
+  "bytes": 19414804113,
+  "layers": 52,
+  "heads": 32,
+  "kv": 2,
+  "head_dim": 128,
+  "hidden": 6656,
+  "inter": 19968,
+  "sliding": 2048,
+  "layer_types": [
+   "full_attention",
+   "sliding_attention"
+  ],
+  "vocab": 202048,
+  "act": "silu",
+  "quant": {
+   "group_size": 64,
+   "bits": 4,
+   "mode": "affine"
+  },
+  "n_sliding": 39
+ }
+}
