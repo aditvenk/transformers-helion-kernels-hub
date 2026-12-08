@@ -1,0 +1,633 @@
+{
+ "attn_combine|rows16|d128|g16|c64|bfloat16": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_threads": [
+   2,
+   0
+  ],
+  "num_warps": 4,
+  "pid_type": "flat"
+ },
+ "attn_combine|rows16|d128|g4|c64|bfloat16": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_threads": [
+   0,
+   4
+  ],
+  "num_warps": 8,
+  "pid_type": "flat"
+ },
+ "attn_combine|rows16|d128|g4|c64|float32": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    1,
+    0
+   ]
+  ],
+  "num_threads": [
+   4,
+   1
+  ],
+  "num_warps": 8,
+  "pid_type": "xyz"
+ },
+ "attn_combine|rows16|d256|g2|c64|float32": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_threads": [
+   4,
+   32
+  ],
+  "num_warps": 32,
+  "pid_type": "flat"
+ },
+ "attn_combine|rows32|d128|g16|c128|bfloat16": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_threads": [
+   2,
+   0
+  ],
+  "num_warps": 4,
+  "pid_type": "flat"
+ },
+ "attn_combine|rows32|d128|g16|c64|bfloat16": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_threads": [
+   0,
+   1
+  ],
+  "num_warps": 32,
+  "pid_type": "flat"
+ },
+ "attn_combine|rows32|d128|g4|c128|bfloat16": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_warps": 32,
+  "pid_type": "flat"
+ },
+ "attn_combine|rows32|d128|g4|c128|float32": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_threads": [
+   4,
+   2
+  ],
+  "num_warps": 32,
+  "pid_type": "flat"
+ },
+ "attn_combine|rows32|d128|g4|c64|bfloat16": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_threads": [
+   0,
+   4
+  ],
+  "num_warps": 16,
+  "pid_type": "flat"
+ },
+ "attn_combine|rows32|d128|g4|c64|float32": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_threads": [
+   4,
+   1
+  ],
+  "num_warps": 16,
+  "pid_type": "flat"
+ },
+ "attn_combine|rows32|d256|g2|c64|float32": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_threads": [
+   4,
+   32
+  ],
+  "num_warps": 32,
+  "pid_type": "flat"
+ },
+ "attn_combine|rows8|d128|g4|c64|bfloat16": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_warps": 16,
+  "pid_type": "flat"
+ },
+ "attn_combine|rows8|d128|g4|c64|float32": {
+  "block_sizes": [
+   2,
+   1
+  ],
+  "loop_orders": [
+   [
+    1,
+    0
+   ]
+  ],
+  "num_threads": [
+   4,
+   4
+  ],
+  "num_warps": 8,
+  "pid_type": "xyz"
+ },
+ "attn_combine|rows8|d256|g2|c64|float32": {
+  "block_sizes": [
+   1,
+   1
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "num_threads": [
+   0,
+   2
+  ],
+  "num_warps": 32,
+  "pid_type": "flat"
+ },
+ "attn_rows|d128|g16|bfloat16": {
+  "block_sizes": [
+   1,
+   16,
+   32
+  ],
+  "loop_orders": [
+   [
+    1,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   0,
+   1,
+   1
+  ],
+  "num_warps": 4,
+  "pid_type": "xyz",
+  "range_num_stages": [
+   0
+  ]
+ },
+ "attn_rows|d128|g4|bfloat16": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    1,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   0,
+   1,
+   1
+  ],
+  "num_warps": 4,
+  "pid_type": "xyz",
+  "range_num_stages": [
+   0
+  ]
+ },
+ "attn_rows|d128|g4|float32": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   1,
+   256,
+   0
+  ],
+  "num_warps": 4,
+  "pid_type": "flat",
+  "range_num_stages": [
+   0
+  ]
+ },
+ "attn_rows|d256|g2|float32": {
+  "block_sizes": [
+   1,
+   32,
+   64
+  ],
+  "loop_orders": [
+   [
+    0,
+    1
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_sm_multiplier": 8,
+  "num_warps": 8,
+  "pid_type": "persistent_interleaved"
+ },
+ "attn_split|rows16|d128|g16|c64|bfloat16": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    2,
+    1,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   2,
+   0,
+   0
+  ],
+  "num_warps": 8,
+  "pid_type": "flat"
+ },
+ "attn_split|rows16|d128|g4|c64|bfloat16": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    1,
+    2,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_warps": 4,
+  "pid_type": "flat"
+ },
+ "attn_split|rows16|d128|g4|c64|float32": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    1,
+    2,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   4,
+   0,
+   0
+  ],
+  "num_warps": 8,
+  "pid_type": "flat"
+ },
+ "attn_split|rows16|d256|g2|c64|float32": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    2,
+    1,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   4,
+   0,
+   0
+  ],
+  "num_warps": 4,
+  "pid_type": "flat"
+ },
+ "attn_split|rows32|d128|g16|c128|bfloat16": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    1,
+    2,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   1,
+   64,
+   0
+  ],
+  "num_warps": 8,
+  "pid_type": "flat"
+ },
+ "attn_split|rows32|d128|g16|c64|bfloat16": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    2,
+    0,
+    1
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   2,
+   0,
+   0
+  ],
+  "num_warps": 8,
+  "pid_type": "flat"
+ },
+ "attn_split|rows32|d128|g4|c128|bfloat16": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    2,
+    1,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   8,
+   0,
+   0
+  ],
+  "num_warps": 4,
+  "pid_type": "flat"
+ },
+ "attn_split|rows32|d128|g4|c128|float32": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    2,
+    1,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   8,
+   0,
+   0
+  ],
+  "num_warps": 4,
+  "pid_type": "flat"
+ },
+ "attn_split|rows32|d128|g4|c64|bfloat16": {
+  "block_sizes": [
+   1,
+   16,
+   32
+  ],
+  "loop_orders": [
+   [
+    2,
+    1,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   2,
+   0,
+   0
+  ],
+  "num_warps": 4,
+  "pid_type": "flat"
+ },
+ "attn_split|rows32|d128|g4|c64|float32": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    2,
+    1,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   1,
+   0,
+   0
+  ],
+  "num_warps": 4,
+  "pid_type": "flat"
+ },
+ "attn_split|rows32|d256|g2|c64|float32": {
+  "block_sizes": [
+   1,
+   16,
+   32
+  ],
+  "loop_orders": [
+   [
+    0,
+    1,
+    2
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   0,
+   0,
+   1024
+  ],
+  "num_warps": 16,
+  "pid_type": "flat"
+ },
+ "attn_split|rows8|d128|g4|c64|bfloat16": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    1,
+    2,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_warps": 16,
+  "pid_type": "flat"
+ },
+ "attn_split|rows8|d128|g4|c64|float32": {
+  "block_sizes": [
+   1,
+   16,
+   64
+  ],
+  "loop_orders": [
+   [
+    1,
+    0,
+    2
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   8,
+   0,
+   0
+  ],
+  "num_warps": 16,
+  "pid_type": "flat"
+ },
+ "attn_split|rows8|d256|g2|c64|float32": {
+  "block_sizes": [
+   1,
+   16,
+   32
+  ],
+  "loop_orders": [
+   [
+    1,
+    2,
+    0
+   ]
+  ],
+  "metal_matmul": "mpp",
+  "num_threads": [
+   1,
+   32,
+   512
+  ],
+  "num_warps": 16,
+  "pid_type": "flat"
+ }
+}

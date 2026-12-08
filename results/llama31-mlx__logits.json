@@ -1,0 +1,25 @@
+{
+ "stock": {
+  "reference": "stock",
+  "prefill_rows": 1100,
+  "decode_steps": 32,
+  "modes": {
+   "helion__default": {
+    "prefill_top1_agree": 1.0,
+    "decode_top1_agree": 1.0,
+    "decode_kl_mean": 4.759631337947212e-05,
+    "decode_kl_max": 0.00039578034193255007,
+    "decode_rel_max": 0.11666390299797058,
+    "prefill_last_rel": 0.016553448686841055
+   },
+   "helion__tuned": {
+    "prefill_top1_agree": 1.0,
+    "decode_top1_agree": 1.0,
+    "decode_kl_mean": 3.520018799463287e-05,
+    "decode_kl_max": 0.000267920084297657,
+    "decode_rel_max": 0.09893448650836945,
+    "prefill_last_rel": 0.014676885519909276
+   }
+  }
+ }
+}

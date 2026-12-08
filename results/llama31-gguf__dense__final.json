@@ -1,0 +1,83 @@
+{
+ "model": "llama31-gguf",
+ "mode": "dense",
+ "effort": "none",
+ "torch": "2.15.0",
+ "load_s": 33.99659013748169,
+ "helionize_s": 0.0,
+ "layers": {},
+ "generate": {
+  "prompt_tokens": 48,
+  "warmup_s": 0.6640676250681281,
+  "ttft_s": 0.1104107501450926,
+  "decode_ms_per_token": 62.99534406242592,
+  "gen_ids": [
+   32,
+   23501,
+   10206,
+   7195,
+   706,
+   32115,
+   4245,
+   311,
+   279,
+   892,
+   2631,
+   311,
+   10299,
+   279,
+   8481,
+   315,
+   828,
+   1990,
+   279,
+   3552,
+   14266,
+   323,
+   279,
+   23501,
+   11,
+   439,
+   1664,
+   439,
+   279,
+   17923,
+   315,
+   279
+  ],
+  "text": "A GPU kernel launch has overhead due to the time required to manage the transfer of data between the host CPU and the GPU, as well as the initialization of the"
+ },
+ "verify": {
+  "prompt": 1024,
+  "warmup_s": 1.3260017500724643,
+  "rows": [
+   {
+    "t": 1,
+    "ms": 68.23516706936061,
+    "argmax": [
+     4062
+    ],
+    "logits_head": [
+     [
+      8.62875747680664,
+      7.257424831390381,
+      7.096686840057373,
+      4.440159797668457,
+      6.3765363693237305,
+      6.456276893615723,
+      6.376067161560059,
+      7.390745639801025
+     ]
+    ]
+   }
+  ]
+ },
+ "prefill": [
+  {
+   "tokens": 512,
+   "seconds": 0.6234808329027146,
+   "tokens_per_s": 821.1960544421265
+  }
+ ],
+ "measure_s": 8.446819067001343
+}

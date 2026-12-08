@@ -21,9 +21,13 @@ MODELS = [
 TS = [1, 2, 4, 8, 16]
 
 
-def load(name: str):
-    path = RES / f"{name}.json"
-    return json.loads(path.read_text()) if path.exists() else None
+def load(*names: str):
+    """The first of ``names`` with a results file (a same-session final round's names first)."""
+    for name in names:
+        path = RES / f"{name}.json"
+        if path.exists():
+            return json.loads(path.read_text())
+    return None
 
 
 def metrics(r: dict) -> dict:
@@ -62,21 +66,22 @@ def main() -> None:
     head = "| | decode | verify T=1 | T=2 | T=4 | T=8 | T=16 | prefill 512 | prefill 2048 |\n|---|" + "---|" * 8
     lines, raw = [], []
     for key, title, ref, ref_name in MODELS:
-        stock = metrics(load(f"{key}__stock"))
+        stock = metrics(load(f"{key}__stock__final", f"{key}__stock"))
         if not stock:
             continue
         lines += [f"**{title}** (1.00x = stock transformers)", "", head]
-        for label, name in [("Helion, default configs", f"{key}__helion__none"),
-                            (f"Helion, runtime autotune ({args.effort})", f"{key}__helion__{args.effort}"),
-                            (ref_name, f"{key}__{ref}")]:
-            cur = metrics(load(name))
+        for label, names in [("Helion, kernel defaults", (f"{key}__helion__default", f"{key}__helion__none")),
+                             (f"Helion, autotuned configs ({args.effort})", (f"{key}__helion__tuned", f"{key}__helion__{args.effort}")),
+                             (ref_name, (f"{key}__{ref}",))]:
+            cur = metrics(load(*names))
             if cur:
                 lines.append(f"| {label} | " + " | ".join(speedups(stock, cur)) + " |")
         lines.append("")
-        for label, name in [("stock transformers", f"{key}__stock"), ("Helion, default configs", f"{key}__helion__none"),
-                            (f"Helion, autotune {args.effort}", f"{key}__helion__{args.effort}"),
-                            (ref_name, f"{key}__{ref}")]:
-            m = metrics(load(name))
+        for label, names in [("stock transformers", (f"{key}__stock__final", f"{key}__stock")),
+                             ("Helion, kernel defaults", (f"{key}__helion__default", f"{key}__helion__none")),
+                             (f"Helion, autotuned ({args.effort})", (f"{key}__helion__tuned", f"{key}__helion__{args.effort}")),
+                             (ref_name, (f"{key}__{ref}",))]:
+            m = metrics(load(*names))
             if m:
                 cells = [f"{m[k]:.1f}" if k in m else "–" for k in ["decode", *[f"T{t}" for t in TS]]]
                 cells += [f"{m[k]:.0f}" if k in m else "–" for k in ("pp512", "pp2048")]

@@ -1,0 +1,181 @@
+{
+ "rms_norm_f32w|rows1|6656|bfloat16|bfloat16": {
+  "block_sizes": [
+   1
+  ],
+  "num_threads": [
+   128
+  ],
+  "num_warps": 32,
+  "pid_type": "flat",
+  "reduction_loops": [
+   1024
+  ]
+ },
+ "rms_norm_f32w|rows2|6656|bfloat16|bfloat16": {
+  "block_sizes": [
+   1
+  ],
+  "num_threads": [
+   128
+  ],
+  "num_warps": 32,
+  "pid_type": "flat",
+  "reduction_loops": [
+   512
+  ]
+ },
+ "rms_norm_plain|rows1|6656|bfloat16|none": {
+  "block_sizes": [
+   1
+  ],
+  "num_threads": [
+   128
+  ],
+  "num_warps": 32,
+  "pid_type": "flat",
+  "reduction_loops": [
+   1024
+  ]
+ },
+ "rms_norm_plain|rows2|128|bfloat16|none": {
+  "block_sizes": [
+   4
+  ],
+  "num_threads": [
+   1024
+  ],
+  "num_warps": 16,
+  "pid_type": "flat",
+  "reduction_loops": [
+   16
+  ]
+ },
+ "rms_norm_plain|rows2|6656|bfloat16|none": {
+  "block_sizes": [
+   1
+  ],
+  "num_threads": [
+   1
+  ],
+  "num_warps": 16,
+  "pid_type": "flat",
+  "reduction_loops": [
+   1024
+  ]
+ },
+ "rms_norm_zc|rows1|3840|float32|float32": {
+  "block_sizes": [
+   1
+  ],
+  "num_threads": [
+   32
+  ],
+  "num_warps": 32,
+  "pid_type": "flat",
+  "reduction_loops": [
+   1024
+  ]
+ },
+ "rms_norm_zc|rows1|6656|bfloat16|bfloat16": {
+  "block_sizes": [
+   1
+  ],
+  "num_threads": [
+   1
+  ],
+  "num_warps": 32,
+  "pid_type": "flat",
+  "reduction_loops": [
+   1024
+  ]
+ },
+ "rms_norm_zc|rows2|256|float32|float32": {
+  "block_sizes": [
+   2
+  ],
+  "num_threads": [
+   512
+  ],
+  "num_warps": 8,
+  "pid_type": "flat",
+  "reduction_loops": [
+   64
+  ]
+ },
+ "rms_norm_zc|rows2|3840|float32|float32": {
+  "block_sizes": [
+   1
+  ],
+  "num_threads": [
+   16
+  ],
+  "num_warps": 32,
+  "pid_type": "flat",
+  "reduction_loops": [
+   1024
+  ]
+ },
+ "rms_norm_zc|rows2|6656|bfloat16|bfloat16": {
+  "block_sizes": [
+   1
+  ],
+  "num_threads": [
+   1
+  ],
+  "num_warps": 32,
+  "pid_type": "flat",
+  "reduction_loops": [
+   512
+  ]
+ },
+ "rms_norm|rows1|4096|bfloat16|float16": {
+  "block_sizes": [
+   1
+  ],
+  "num_threads": [
+   1
+  ],
+  "num_warps": 32,
+  "pid_type": "flat",
+  "reduction_loops": [
+   1024
+  ]
+ },
+ "rms_norm|rows1|4096|float32|float32": {
+  "block_sizes": [
+   1
+  ],
+  "num_warps": 32,
+  "pid_type": "flat",
+  "reduction_loops": [
+   1024
+  ]
+ },
+ "rms_norm|rows2|4096|bfloat16|float16": {
+  "block_sizes": [
+   1
+  ],
+  "num_threads": [
+   1
+  ],
+  "num_warps": 32,
+  "pid_type": "flat",
+  "reduction_loops": [
+   512
+  ]
+ },
+ "rms_norm|rows2|4096|float32|float32": {
+  "block_sizes": [
+   1
+  ],
+  "num_threads": [
+   64
+  ],
+  "num_warps": 16,
+  "pid_type": "flat",
+  "reduction_loops": [
+   512
+  ]
+ }
+}

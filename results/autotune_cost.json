@@ -1,0 +1,178 @@
+{
+ "llama31-gguf": {
+  "shapes": 71,
+  "seconds": 5638.5,
+  "by_kernel": {
+   "rms_norm": {
+    "shapes": 1,
+    "seconds": 15.2
+   },
+   "q4s_mm": {
+    "shapes": 28,
+    "seconds": 2782.2
+   },
+   "q6s_mm": {
+    "shapes": 17,
+    "seconds": 1398.4
+   },
+   "attn_rows": {
+    "shapes": 1,
+    "seconds": 71.5
+   },
+   "silu_mul": {
+    "shapes": 2,
+    "seconds": 18.3
+   },
+   "q6s_gemv": {
+    "shapes": 3,
+    "seconds": 314.3
+   },
+   "q4s_gemvw": {
+    "shapes": 8,
+    "seconds": 498.9
+   },
+   "attn_split": {
+    "shapes": 4,
+    "seconds": 242.3
+   },
+   "attn_combine": {
+    "shapes": 4,
+    "seconds": 63.1
+   },
+   "q6s_gemvw": {
+    "shapes": 3,
+    "seconds": 234.3
+   }
+  }
+ },
+ "llama31-mlx": {
+  "shapes": 54,
+  "seconds": 3603.3,
+  "by_kernel": {
+   "rms_norm": {
+    "shapes": 2,
+    "seconds": 23.5
+   },
+   "aff_mm": {
+    "shapes": 19,
+    "seconds": 947.4
+   },
+   "attn_rows": {
+    "shapes": 1,
+    "seconds": 103.6
+   },
+   "silu_mul": {
+    "shapes": 2,
+    "seconds": 21.8
+   },
+   "aff_gemvw": {
+    "shapes": 10,
+    "seconds": 525.4
+   },
+   "attn_split": {
+    "shapes": 4,
+    "seconds": 242.4
+   },
+   "attn_combine": {
+    "shapes": 4,
+    "seconds": 57.9
+   },
+   "aff_mm_h": {
+    "shapes": 12,
+    "seconds": 1681.3
+   }
+  }
+ },
+ "gemma3-gguf": {
+  "shapes": 80,
+  "seconds": 6281.4,
+  "by_kernel": {
+   "rms_norm_zc": {
+    "shapes": 3,
+    "seconds": 32.5
+   },
+   "q4s_mm": {
+    "shapes": 35,
+    "seconds": 3504.7
+   },
+   "q6s_mm": {
+    "shapes": 17,
+    "seconds": 1319.7
+   },
+   "attn_split": {
+    "shapes": 3,
+    "seconds": 211.1
+   },
+   "attn_combine": {
+    "shapes": 3,
+    "seconds": 34.7
+   },
+   "gelu_tanh_mul": {
+    "shapes": 2,
+    "seconds": 32.1
+   },
+   "q6s_gemv": {
+    "shapes": 3,
+    "seconds": 291.8
+   },
+   "q4s_gemvw": {
+    "shapes": 10,
+    "seconds": 582.8
+   },
+   "attn_rows": {
+    "shapes": 1,
+    "seconds": 75.2
+   },
+   "q6s_gemvw": {
+    "shapes": 3,
+    "seconds": 196.8
+   }
+  }
+ },
+ "glimmer-mlx": {
+  "shapes": 66,
+  "seconds": 4663.3,
+  "by_kernel": {
+   "rms_norm_plain": {
+    "shapes": 3,
+    "seconds": 33.7
+   },
+   "rms_norm_zc": {
+    "shapes": 2,
+    "seconds": 28.2
+   },
+   "aff_mm_h": {
+    "shapes": 20,
+    "seconds": 2838.2
+   },
+   "attn_rows": {
+    "shapes": 1,
+    "seconds": 78.9
+   },
+   "silu_mul": {
+    "shapes": 2,
+    "seconds": 29.6
+   },
+   "rms_norm_f32w": {
+    "shapes": 2,
+    "seconds": 18.3
+   },
+   "aff_gemvw": {
+    "shapes": 12,
+    "seconds": 662.6
+   },
+   "attn_split": {
+    "shapes": 3,
+    "seconds": 176.5
+   },
+   "attn_combine": {
+    "shapes": 3,
+    "seconds": 29.8
+   },
+   "aff_mm": {
+    "shapes": 18,
+    "seconds": 767.5
+   }
+  }
+ }
+}

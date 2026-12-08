@@ -1,0 +1,33 @@
+{
+ "dense": {
+  "reference": "dense",
+  "prefill_rows": 1100,
+  "decode_steps": 32,
+  "modes": {
+   "stock": {
+    "prefill_top1_agree": 0.9981818199157715,
+    "decode_top1_agree": 1.0,
+    "decode_kl_mean": 4.1523790628161805e-07,
+    "decode_kl_max": 1.2305999007367063e-05,
+    "decode_rel_max": 0.045585066080093384,
+    "prefill_last_rel": 0.012122013833133917
+   },
+   "helion__default": {
+    "prefill_top1_agree": 1.0,
+    "decode_top1_agree": 1.0,
+    "decode_kl_mean": 2.8106124198845617e-12,
+    "decode_kl_max": 4.952137658276179e-11,
+    "decode_rel_max": 0.00010523984383326024,
+    "prefill_last_rel": 8.044336006447964e-06
+   },
+   "helion__tuned": {
+    "prefill_top1_agree": 1.0,
+    "decode_top1_agree": 1.0,
+    "decode_kl_mean": 4.20062845618574e-10,
+    "decode_kl_max": 9.9630668159989e-09,
+    "decode_rel_max": 5.512727875611745e-05,
+    "prefill_last_rel": 6.921643481276222e-06
+   }
+  }
+ }
+}
