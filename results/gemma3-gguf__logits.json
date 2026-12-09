@@ -12,21 +12,21 @@
     "decode_rel_max": 0.045585066080093384,
     "prefill_last_rel": 0.012122013833133917
    },
-   "helion__default": {
+   "helion__kv32": {
     "prefill_top1_agree": 1.0,
     "decode_top1_agree": 1.0,
-    "decode_kl_mean": 2.8106124198845617e-12,
-    "decode_kl_max": 4.952137658276179e-11,
-    "decode_rel_max": 0.00010523984383326024,
-    "prefill_last_rel": 8.044336006447964e-06
-   },
-   "helion__tuned": {
-    "prefill_top1_agree": 1.0,
-    "decode_top1_agree": 1.0,
-    "decode_kl_mean": 4.20062845618574e-10,
-    "decode_kl_max": 9.9630668159989e-09,
-    "decode_rel_max": 5.512727875611745e-05,
+    "decode_kl_mean": 3.8760086806810534e-10,
+    "decode_kl_max": 8.865596257123798e-09,
+    "decode_rel_max": 9.697421046439558e-05,
     "prefill_last_rel": 6.921643481276222e-06
+   },
+   "helion__kv16": {
+    "prefill_top1_agree": 1.0,
+    "decode_top1_agree": 1.0,
+    "decode_kl_mean": 3.0085313795780166e-08,
+    "decode_kl_max": 6.454187087001628e-07,
+    "decode_rel_max": 0.012749826535582542,
+    "prefill_last_rel": 0.001311539170449327
    }
   }
  }

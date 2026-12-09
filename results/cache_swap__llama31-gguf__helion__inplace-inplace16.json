@@ -1,0 +1,66 @@
+[
+ {
+  "depth": 1024,
+  "t": 1,
+  "ms": {
+   "in place": 14.016292057931423,
+   "in place, float16": 13.985291821882129
+  },
+  "rel_logit_diff": {
+   "in place": 0.0,
+   "in place, float16": 0.001307306345552206
+  },
+  "layers": {
+   "inplace": "InPlaceLayer/float32",
+   "inplace16": "InPlaceLayer/float16"
+  }
+ },
+ {
+  "depth": 1024,
+  "t": 4,
+  "ms": {
+   "in place": 19.59408400580287,
+   "in place, float16": 19.280334003269672
+  },
+  "rel_logit_diff": {
+   "in place": 0.0,
+   "in place, float16": 0.002089851535856724
+  },
+  "layers": {
+   "inplace": "InPlaceLayer/float32",
+   "inplace16": "InPlaceLayer/float16"
+  }
+ },
+ {
+  "depth": 4096,
+  "t": 1,
+  "ms": {
+   "in place": 15.743208816275,
+   "in place, float16": 15.027000103145838
+  },
+  "rel_logit_diff": {
+   "in place": 0.0,
+   "in place, float16": 0.002554349834099412
+  },
+  "layers": {
+   "inplace": "InPlaceLayer/float32",
+   "inplace16": "InPlaceLayer/float16"
+  }
+ },
+ {
+  "depth": 4096,
+  "t": 4,
+  "ms": {
+   "in place": 21.92374994046986,
+   "in place, float16": 20.824250066652894
+  },
+  "rel_logit_diff": {
+   "in place": 0.0,
+   "in place, float16": 0.0039701322093605995
+  },
+  "layers": {
+   "inplace": "InPlaceLayer/float32",
+   "inplace16": "InPlaceLayer/float16"
+  }
+ }
+]

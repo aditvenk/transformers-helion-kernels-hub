@@ -93,7 +93,8 @@ arguments.
 ## Results
 
 Mac Studio, M4 Max (40-core GPU, 128 GB), torch 2.15, transformers 5.26, kernels 0.19; batch 1. All rows of a
-model come from one session (`bench/run_model.py`), each process after a warm-up. **decode**: ms per
+model come from one session (`bench/run_model.py`), each process after a warm-up: the GGUF models from the round
+with the float16 KV cache, the mlx-lm checkpoints (bfloat16, unaffected) from the round before. **decode**: ms per
 generated token (greedy, 64 tokens, chat prompt); **verify T**: one forward of T new tokens over a
 1024-token cache (speculative decoding's verify step), and T = 1, 4 over a 4096-token cache; **prefill**: tokens/s. Every cell is a speedup over
 **stock transformers** on the same checkpoint (above 1 = faster): transformers' packed GGUF path with
@@ -112,10 +113,10 @@ and mlx-lm (same checkpoint) are on the same scale for reference.
 
 | | decode | verify T=1 | T=2 | T=4 | T=8 | T=16 | T=1, 4096 cached | T=4, 4096 cached | prefill 512 | prefill 2048 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| stock + in-place KV cache | 0.98x | 1.07x | 1.11x | 1.03x | 1.08x | 0.99x | 0.98x | 1.02x | 0.99x | 1.00x |
-| Helion, kernel defaults | 1.07x | 1.38x | 1.80x | 2.25x | 4.01x | 5.92x | 1.57x | 2.57x | 1.20x | 1.01x |
-| Helion, autotuned configs (quick) | 1.05x | 1.36x | 1.88x | 2.24x | 4.04x | 6.50x | 1.55x | 2.52x | 1.20x | 1.13x |
-| llama.cpp | 1.13x | 1.57x | 1.73x | 2.03x | 3.92x | 6.10x | 1.46x | 2.30x | 1.27x | 1.14x |
+| stock + in-place KV cache | 1.00x | 1.03x | 1.07x | 1.03x | 1.01x | 0.99x | 1.01x | 1.04x | 1.00x | 1.00x |
+| Helion, kernel defaults | 1.07x | 1.33x | 1.75x | 2.14x | 3.93x | 5.98x | 1.62x | 2.62x | 1.21x | 1.01x |
+| Helion, autotuned configs (quick) | 1.04x | 1.30x | 1.72x | 2.24x | 3.95x | 6.56x | 1.60x | 2.62x | 1.21x | 1.13x |
+| llama.cpp | 1.14x | 1.56x | 1.68x | 2.01x | 3.77x | 6.06x | 1.43x | 2.27x | 1.27x | 1.14x |
 
 **Llama 3.1 8B Instruct, mlx 4-bit** (1.00x = stock transformers)
 
@@ -130,10 +131,10 @@ and mlx-lm (same checkpoint) are on the same scale for reference.
 
 | | decode | verify T=1 | T=2 | T=4 | T=8 | T=16 | T=1, 4096 cached | T=4, 4096 cached | prefill 512 | prefill 2048 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| stock + in-place KV cache | 1.00x | 1.01x | 1.05x | 1.02x | 1.01x | 0.94x | 1.00x | 1.02x | 0.96x | 1.00x |
-| Helion, kernel defaults | 1.12x | 1.52x | 2.09x | 2.52x | 4.22x | 5.69x | 1.59x | 2.56x | 1.22x | 1.01x |
-| Helion, autotuned configs (quick) | 1.13x | 1.54x | 2.13x | 2.47x | 4.45x | 5.86x | 1.61x | 2.53x | 1.23x | 1.15x |
-| llama.cpp | 1.27x | 1.81x | 1.64x | 2.43x | 3.89x | 5.66x | 1.52x | 2.35x | 1.32x | 1.19x |
+| stock + in-place KV cache | 1.02x | 1.00x | 1.06x | 1.01x | 1.02x | 1.02x | 0.99x | 1.01x | 0.97x | 1.00x |
+| Helion, kernel defaults | 1.15x | 1.58x | 2.07x | 2.59x | 4.34x | 6.39x | 1.67x | 2.68x | 1.24x | 1.02x |
+| Helion, autotuned configs (quick) | 1.16x | 1.58x | 2.13x | 2.53x | 4.40x | 6.51x | 1.67x | 2.63x | 1.26x | 1.15x |
+| llama.cpp | 1.27x | 1.74x | 1.65x | 2.51x | 3.95x | 6.13x | 1.52x | 2.30x | 1.33x | 1.19x |
 
 **Muse Glimmer 30B, mlx 4-bit** (1.00x = stock transformers)
 
@@ -148,21 +149,21 @@ Raw: decode and verify in ms, prefill in tokens/s.
 
 | model | engine | decode | T=1 | T=2 | T=4 | T=8 | T=16 | T=1, 4096 | T=4, 4096 | prefill 512 | prefill 2048 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Llama 3.1 8B Instruct, GGUF Q4_K_M | stock transformers | 12.9 | 18.7 | 28.3 | 44.0 | 80.0 | 185.4 | 24.1 | 55.3 | 716 | 769 |
-| Llama 3.1 8B Instruct, GGUF Q4_K_M | stock + in-place KV cache | 13.1 | 17.6 | 25.6 | 42.9 | 74.1 | 188.2 | 24.5 | 54.3 | 710 | 767 |
-| Llama 3.1 8B Instruct, GGUF Q4_K_M | Helion, kernel defaults | 12.0 | 13.6 | 15.7 | 19.6 | 19.9 | 31.3 | 15.4 | 21.6 | 861 | 774 |
-| Llama 3.1 8B Instruct, GGUF Q4_K_M | Helion, autotuned configs (quick) | 12.2 | 13.8 | 15.1 | 19.6 | 19.8 | 28.5 | 15.6 | 21.9 | 862 | 868 |
-| Llama 3.1 8B Instruct, GGUF Q4_K_M | llama.cpp | 11.4 | 11.9 | 16.3 | 21.7 | 20.4 | 30.4 | 16.6 | 24.1 | 906 | 876 |
+| Llama 3.1 8B Instruct, GGUF Q4_K_M | stock transformers | 12.9 | 18.6 | 27.8 | 43.8 | 77.2 | 185.8 | 24.4 | 54.7 | 715 | 768 |
+| Llama 3.1 8B Instruct, GGUF Q4_K_M | stock + in-place KV cache | 12.9 | 18.1 | 25.9 | 42.6 | 76.4 | 188.3 | 24.2 | 52.8 | 714 | 767 |
+| Llama 3.1 8B Instruct, GGUF Q4_K_M | Helion, kernel defaults | 12.1 | 14.0 | 15.9 | 20.5 | 19.6 | 31.1 | 15.0 | 20.9 | 864 | 777 |
+| Llama 3.1 8B Instruct, GGUF Q4_K_M | Helion, autotuned configs (quick) | 12.4 | 14.3 | 16.1 | 19.6 | 19.5 | 28.3 | 15.2 | 20.8 | 863 | 870 |
+| Llama 3.1 8B Instruct, GGUF Q4_K_M | llama.cpp | 11.4 | 12.0 | 16.5 | 21.8 | 20.5 | 30.7 | 17.1 | 24.0 | 906 | 876 |
 | Llama 3.1 8B Instruct, mlx 4-bit | stock transformers | 14.0 | 20.8 | 30.7 | 45.2 | 79.2 | 65.3 | 25.0 | 53.1 | 775 | 762 |
 | Llama 3.1 8B Instruct, mlx 4-bit | stock + in-place KV cache | 13.7 | 18.9 | 28.1 | 44.6 | 77.0 | 63.9 | 21.1 | 48.6 | 775 | 763 |
 | Llama 3.1 8B Instruct, mlx 4-bit | Helion, kernel defaults | 10.7 | 12.7 | 13.6 | 17.7 | 18.0 | 27.4 | 13.2 | 18.7 | 975 | 958 |
 | Llama 3.1 8B Instruct, mlx 4-bit | Helion, autotuned configs (quick) | 10.6 | 12.3 | 13.5 | 16.5 | 16.4 | 25.9 | 13.3 | 18.6 | 1000 | 986 |
 | Llama 3.1 8B Instruct, mlx 4-bit | mlx-lm | 10.4 | 11.9 | 12.9 | 16.0 | 17.2 | 28.3 | 14.0 | 18.8 | 875 | 864 |
-| Gemma 3 12B it, GGUF Q4_K_M | stock transformers | 23.0 | 35.5 | 51.5 | 79.7 | 137.8 | 290.2 | 38.2 | 84.1 | 441 | 476 |
-| Gemma 3 12B it, GGUF Q4_K_M | stock + in-place KV cache | 23.0 | 35.0 | 48.8 | 77.9 | 135.9 | 309.2 | 38.4 | 82.6 | 423 | 476 |
-| Gemma 3 12B it, GGUF Q4_K_M | Helion, kernel defaults | 20.6 | 23.3 | 24.6 | 31.6 | 32.7 | 51.0 | 24.1 | 32.9 | 539 | 480 |
-| Gemma 3 12B it, GGUF Q4_K_M | Helion, autotuned configs (quick) | 20.4 | 23.1 | 24.2 | 32.2 | 30.9 | 49.5 | 23.8 | 33.3 | 543 | 547 |
-| Gemma 3 12B it, GGUF Q4_K_M | llama.cpp | 18.2 | 19.7 | 31.3 | 32.8 | 35.4 | 51.2 | 25.2 | 35.7 | 580 | 565 |
+| Gemma 3 12B it, GGUF Q4_K_M | stock transformers | 23.4 | 35.3 | 51.7 | 80.6 | 136.9 | 314.1 | 38.2 | 85.1 | 435 | 475 |
+| Gemma 3 12B it, GGUF Q4_K_M | stock + in-place KV cache | 22.9 | 35.4 | 48.8 | 79.5 | 134.8 | 308.7 | 38.7 | 84.3 | 421 | 473 |
+| Gemma 3 12B it, GGUF Q4_K_M | Helion, kernel defaults | 20.3 | 22.4 | 25.0 | 31.1 | 31.5 | 49.2 | 22.9 | 31.8 | 539 | 485 |
+| Gemma 3 12B it, GGUF Q4_K_M | Helion, autotuned configs (quick) | 20.2 | 22.4 | 24.3 | 31.9 | 31.1 | 48.3 | 22.9 | 32.4 | 546 | 547 |
+| Gemma 3 12B it, GGUF Q4_K_M | llama.cpp | 18.4 | 20.3 | 31.3 | 32.1 | 34.7 | 51.2 | 25.1 | 37.0 | 580 | 565 |
 | Muse Glimmer 30B, mlx 4-bit | stock transformers | 39.8 | 52.5 | 58.9 | 68.9 | 116.5 | 183.4 | 53.8 | 74.0 | 231 | 237 |
 | Muse Glimmer 30B, mlx 4-bit | stock + in-place KV cache | 39.7 | 52.2 | 56.6 | 71.2 | 115.5 | 184.3 | 52.6 | 72.8 | 228 | 237 |
 | Muse Glimmer 30B, mlx 4-bit | Helion, kernel defaults | 35.4 | 37.4 | 38.6 | 50.8 | 53.4 | 85.9 | 37.1 | 51.1 | 247 | 268 |
@@ -179,15 +180,18 @@ First-use cost of runtime autotuning (`quick`, M4 Max; `bench/autotune_cost.py`)
 | Muse Glimmer 30B mlx 4-bit | 66 | 78 min |
 
 Correctness (`bench/check_logits.py`: 1100-token prefill, past every sliding window, then 32 teacher-forced
-decode steps): Helion's top-1 matches the reference at every one of the 1132 positions for all four models,
-with kernel defaults and with autotuned configs. Against transformers' own dequantized float32 model,
-Helion's decode logits are closer than the stock kernels' (KL per step 2.4e-6 vs 9.2e-5 for Llama 3.1 GGUF,
-4.2e-10 vs 4.2e-7 for Gemma 3; llama.cpp's Metal kernels dequantize slightly off). The mlx models are bfloat16,
-compared against the stock kernels (KL per step at most 4e-5).
+decode steps): Helion's top-1 matches the reference at every one of the 1132 positions for all four models.
+Against transformers' own dequantized float32 model, Helion's decode logits are closer than the stock kernels'
+(KL per step 2.1e-6 vs 9.2e-5 for Llama 3.1 GGUF, 3.0e-8 vs 4.2e-7 for Gemma 3, with the default float16 KV cache;
+2.4e-6 and 3.9e-10 with a float32 one; llama.cpp's Metal kernels dequantize slightly off). The mlx models are
+bfloat16, compared against the stock kernels (KL per step at most 4e-5). The float16 KV cache against a float32 one,
+paired on 512 WikiText-2 windows of 1024 tokens (`bench/nll_kv_dtype.py`): next-token NLL -0.000005 nats
+[-0.000008, -0.000001] for Llama 3.1 and -0.000010 [-0.000017, -0.000003] for Gemma 3 (perplexity 8.579 and 10.983
+with either cache), KL 5e-7 and 1.5e-6 nats per token.
 
 Without `gguf_archs.register()` transformers 5.26 loads these GGUF files dequantized into a dense float32
 model: Llama 3.1 8B then decodes at 63.0 ms per token, against 12.9 ms on the packed path with the stock
-kernels and 12.2 ms with Helion's.
+kernels and 12.4 ms with Helion's.
 
 ## Requirements
 

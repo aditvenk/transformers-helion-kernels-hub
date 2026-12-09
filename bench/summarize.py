@@ -19,6 +19,9 @@ MODELS = [
     ("glimmer-mlx", "Muse Glimmer 30B, mlx 4-bit", "mlxlm", "mlx-lm"),
 ]
 TS = [1, 2, 4, 8, 16]
+#: the same-session round each model's rows come from: the GGUF models' latest round runs the float16 KV cache
+#: (helionize's default for float32 models); the mlx-lm checkpoints' code path did not change since round 3
+ROUND = {"llama31-gguf": "4", "gemma3-gguf": "4", "llama31-mlx": "3", "glimmer-mlx": "3"}
 DTS = [1, 4]
 KEYS = ["decode", *[f"T{t}" for t in TS], *[f"D{t}" for t in DTS], "pp512", "pp2048"]
 
@@ -71,12 +74,12 @@ def main() -> None:
             "| prefill 2048 |\n|---|" + "---|" * 10)
     lines, raw = [], []
     for key, title, ref, ref_name in MODELS:
-        systems = [("stock transformers", (f"{key}__stock__final4", f"{key}__stock__final3")),
-                   ("stock + in-place KV cache", (f"{key}__stock__inplace4", f"{key}__stock__inplace3")),
-                   ("Helion, kernel defaults", (f"{key}__helion__default4", f"{key}__helion__default3")),
-                   (f"Helion, autotuned configs ({args.effort})", (f"{key}__helion__tuned4", f"{key}__helion__tuned3")),
-                   ("Helion, autotuned, float32 KV cache", (f"{key}__helion__tuned4kv32",)),
-                   (ref_name, (f"{key}__{ref}",))]
+        r = ROUND[key]
+        systems = [("stock transformers", (f"{key}__stock__final{r}",)),
+                   ("stock + in-place KV cache", (f"{key}__stock__inplace{r}",)),
+                   ("Helion, kernel defaults", (f"{key}__helion__default{r}",)),
+                   (f"Helion, autotuned configs ({args.effort})", (f"{key}__helion__tuned{r}",)),
+                   (ref_name, (f"{key}__{ref}{r}",))]
         stock = metrics(load(*systems[0][1]))
         if not stock:
             continue

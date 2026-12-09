@@ -1,0 +1,66 @@
+[
+ {
+  "depth": 1024,
+  "t": 1,
+  "ms": {
+   "in place": 22.728208918124437,
+   "in place, float16": 22.255999967455864
+  },
+  "rel_logit_diff": {
+   "in place": 0.0,
+   "in place, float16": 0.0009955534478649497
+  },
+  "layers": {
+   "inplace": "InPlaceSlidingWindowLayer/float32",
+   "inplace16": "InPlaceSlidingWindowLayer/float16"
+  }
+ },
+ {
+  "depth": 1024,
+  "t": 4,
+  "ms": {
+   "in place": 32.497040927410126,
+   "in place, float16": 31.99229179881513
+  },
+  "rel_logit_diff": {
+   "in place": 0.0,
+   "in place, float16": 0.004443269222974777
+  },
+  "layers": {
+   "inplace": "InPlaceSlidingWindowLayer/float32",
+   "inplace16": "InPlaceSlidingWindowLayer/float16"
+  }
+ },
+ {
+  "depth": 4096,
+  "t": 1,
+  "ms": {
+   "in place": 23.629624862223864,
+   "in place, float16": 22.74179202504456
+  },
+  "rel_logit_diff": {
+   "in place": 0.0,
+   "in place, float16": 0.0018844747683033347
+  },
+  "layers": {
+   "inplace": "InPlaceSlidingWindowLayer/float32",
+   "inplace16": "InPlaceSlidingWindowLayer/float16"
+  }
+ },
+ {
+  "depth": 4096,
+  "t": 4,
+  "ms": {
+   "in place": 33.35862513631582,
+   "in place, float16": 32.49187511391938
+  },
+  "rel_logit_diff": {
+   "in place": 0.0,
+   "in place, float16": 0.002667999127879739
+  },
+  "layers": {
+   "inplace": "InPlaceSlidingWindowLayer/float32",
+   "inplace16": "InPlaceSlidingWindowLayer/float16"
+  }
+ }
+]
