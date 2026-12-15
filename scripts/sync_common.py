@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 #: shared module -> the kernels that use it
 SHARED = {
     "_runtime.py": ["helion-gguf-linear", "helion-mlx-linear", "helion-attention", "helion-rmsnorm",
-                    "helion-gated-delta-net"],
+                    "helion-gated-delta-net", "helion-rope"],
     "_act.py": ["helion-gguf-linear", "helion-mlx-linear"],
 }
 

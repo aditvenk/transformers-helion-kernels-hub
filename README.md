@@ -52,10 +52,12 @@ Helion compiles the Metal kernels at run time, so one noarch variant serves ever
 | `helion-attention` | `helion_attention_forward`, `register`, `kv_cache` | attention interface: GQA rows, causal, sliding windows, split-KV for decode/verify; 1-4 rows (one token, up to 4 query heads per KV head) on a vector kernel, a SIMD group per row; float16 keys and values beside float32 queries. `kv_cache`: in-place cache layers, float16 storage for float32 models |
 | `helion-rmsnorm` | `RMSNorm`, `RMSNormZeroCentered`, `RMSNormFloatWeight` | Llama-style, zero-centered (Gemma 3, Qwen3.5) and float32-weight norms, each matching its class to the rounding |
 | `helion-gated-delta-net` | `Qwen3_5GatedDeltaNet` | Qwen3.5's linear-attention layers |
+| `helion-rope` | `RotaryPosEmb`, `apply_rotary` | transformers' `apply_rotary_pos_emb` (the `rotary_pos_emb` hub layer): queries and keys rotated in one launch, in float32, rounded once |
 
 `helionize` maps model classes to these layers: `GgufLinear` / `MetalLinear`, the gated MLPs of
-Llama, Mistral, Qwen2/3, Gemma 3, Qwen3.5 and Muse Glimmer (`GatedMLP`), their RMSNorms, and
-`attn_implementation="helion"`. A layer or shape a kernel does not cover keeps transformers' own
+Llama, Mistral, Qwen2/3, Gemma 3, Qwen3.5 and Muse Glimmer (`GatedMLP`), their RMSNorms, the rotary
+embedding of the models whose attention calls transformers' `apply_rotary_pos_emb` hub layer (Llama,
+Mistral, Qwen2/3, Gemma 3 and most others), and `attn_implementation="helion"`. A layer or shape a kernel does not cover keeps transformers' own
 path.
 
 ## KV cache

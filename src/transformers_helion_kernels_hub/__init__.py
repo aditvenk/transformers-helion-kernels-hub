@@ -66,14 +66,20 @@ def _format(model) -> str:
     return "dense"
 
 
+#: transformers' hub layer names whose Helion layer class has another name: layer name -> (kernel, class)
+NAMED_LAYERS = {"rotary_pos_emb": ("helion-rope", "RotaryPosEmb")}
+
+
 def helion_mapping(layers: dict[str, str], device: str = "mps") -> dict:
-    """``kernels`` layer mapping: layer name -> the kernel repository holding it."""
+    """``kernels`` layer mapping: layer name -> the kernel repository holding it (the layer's class
+    of the same name, or ``NAMED_LAYERS``' class)."""
     from kernels import LocalLayerRepository, Mode
 
-    return {
-        layer: {device: {Mode.INFERENCE: LocalLayerRepository(repo_path=build_kernel(kernel), layer_name=layer)}}
-        for layer, kernel in layers.items()
-    }
+    def repo(layer: str, kernel: str):
+        cls = NAMED_LAYERS[layer][1] if layer in NAMED_LAYERS else layer
+        return LocalLayerRepository(repo_path=build_kernel(kernel), layer_name=cls)
+
+    return {layer: {device: {Mode.INFERENCE: repo(layer, kernel)}} for layer, kernel in layers.items()}
 
 
 def add_pipeline_flush(model, every: int = 4) -> None:
@@ -113,7 +119,7 @@ def _kv_dtype(value, kv) -> torch.dtype | None:
 
 
 def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = True, attention: bool = True,
-              gated_delta_net: bool = True, split: bool = True, keep_ggml: bool | None = None,
+              rope: bool = True, gated_delta_net: bool = True, split: bool = True, keep_ggml: bool | None = None,
               flush_every: int = 4, inplace_cache: bool = True, kv_cache_dtype: str | torch.dtype | None = "auto",
               device: str = "mps"):
     """Kernelize ``model`` with Helion's layers and attention, in place; returns the model.
@@ -125,6 +131,9 @@ def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = Tr
       kernel).
     - ``norms``: the RMSNorm classes in ``COVERED_NORMS``.
     - ``attention``: ``attn_implementation="helion"`` (GQA, causal, sliding windows).
+    - ``rope``: transformers' ``apply_rotary_pos_emb`` (the ``rotary_pos_emb`` hub layer: Llama, Mistral,
+      Qwen2/3, Gemma 3 and most models since) on helion-rope's kernel: queries and keys in one launch, each
+      element rotated in float32 and rounded once.
     - ``gated_delta_net``: Qwen3.5's linear-attention layers.
     - ``keep_ggml``: a GGUF model's other layers keep transformers' ggml kernels (default: yes;
       kernelize would otherwise reset them to the model's PyTorch code).
@@ -168,6 +177,8 @@ def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = Tr
             if name in by_name:
                 replace_kernel_forward_from_hub(by_name[name], layer)
                 layers[layer] = "helion-rmsnorm"
+    if rope:
+        layers["rotary_pos_emb"] = "helion-rope"
     if gated_delta_net and "Qwen3_5GatedDeltaNet" in by_name:
         replace_kernel_forward_from_hub(by_name["Qwen3_5GatedDeltaNet"], "Qwen3_5GatedDeltaNet")
         layers["Qwen3_5GatedDeltaNet"] = "helion-gated-delta-net"
