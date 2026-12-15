@@ -3,14 +3,17 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from gguf import GGUFWriter
-from transformers import LlamaConfig, LlamaForCausalLM
+from gguf import GGUFWriter, RopeScalingType
+from transformers import Gemma3ForCausalLM, Gemma3TextConfig, LlamaConfig, LlamaForCausalLM
 
-from transformers_helion_kernels_hub.gguf_archs import apply_rope_freqs
+from transformers_helion_kernels_hub.gguf_archs import apply_rope_freqs, apply_rope_scaling, complete
 
 
-def _gguf(path, tensors: dict[str, np.ndarray]) -> str:
-    writer = GGUFWriter(str(path), "llama")
+def _gguf(path, tensors: dict[str, np.ndarray], arch: str = "llama", linear: float | None = None) -> str:
+    writer = GGUFWriter(str(path), arch)
+    if linear is not None:
+        writer.add_rope_scaling_type(RopeScalingType.LINEAR)
+        writer.add_rope_scaling_factor(linear)
     for name, data in tensors.items():
         writer.add_tensor(name, data)
     writer.write_header_to_file()
@@ -51,3 +54,33 @@ def test_mismatched_rope_freqs_are_refused(tmp_path):
     bad = {"rope_freqs.weight": np.ones(3, dtype=np.float32)}
     with pytest.raises(ValueError, match="does not match"):
         apply_rope_freqs(model, _gguf(tmp_path / "bad.gguf", bad))
+
+
+def _gemma3() -> Gemma3ForCausalLM:
+    config = Gemma3TextConfig(vocab_size=32, hidden_size=64, intermediate_size=128, num_hidden_layers=6,
+                              num_attention_heads=4, num_key_value_heads=2, head_dim=16, sliding_window=8)
+    return Gemma3ForCausalLM(config)
+
+
+def test_linear_scaling_of_the_global_layers(tmp_path):
+    # Gemma 3's GGUF states linear RoPE scaling (factor 8), which llama.cpp applies to the global
+    # layers and transformers drops; the sliding layers keep theirs.
+    model = _gemma3()
+    rotary = model.model.rotary_emb
+    full, local = rotary.full_attention_inv_freq.clone(), rotary.sliding_attention_inv_freq.clone()
+    path = _gguf(tmp_path / "gemma.gguf", {"output_norm.weight": np.ones(64, np.float32)}, "gemma3", 8.0)
+    assert apply_rope_scaling(model, path)
+    torch.testing.assert_close(rotary.full_attention_inv_freq, full / 8)
+    torch.testing.assert_close(rotary.full_attention_original_inv_freq, full / 8)
+    torch.testing.assert_close(rotary.sliding_attention_inv_freq, local)
+    assert model.config.rope_parameters["full_attention"]["rope_type"] == "linear"
+    # Once the config states a scaling, it is not applied twice.
+    assert not apply_rope_scaling(model, path)
+    torch.testing.assert_close(rotary.full_attention_inv_freq, full / 8)
+
+
+def test_complete_reports_what_it_changed(tmp_path):
+    model = _model()
+    path = _gguf(tmp_path / "plain.gguf", {"output_norm.weight": np.ones(64, dtype=np.float32)})
+    assert complete(model, path) == {"rope_freqs": False, "rope_scaling": False, "tied_lm_head": False}
+

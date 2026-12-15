@@ -17,7 +17,10 @@ A model whose LM head is tied to its token embedding (Gemma 3) gets the embeddin
 A GGUF file of a model with scaled RoPE frequencies (Llama 3.1's llama3 scaling) stores the
 scaling as per-frequency divisors, the ``rope_freqs.weight`` tensor, and no scaling parameters;
 transformers loads such a file with plain RoPE and drops the tensor.  ``apply_rope_freqs``
-divides the model's RoPE frequencies by it, as llama.cpp does.
+divides the model's RoPE frequencies by it, as llama.cpp does.  Linear RoPE scaling stated in
+the file's metadata (Gemma 3's global layers: factor 8) transformers also loads as plain RoPE;
+``apply_rope_scaling`` applies it to the layers llama.cpp scales.  ``complete`` runs all three
+fixes on a model loaded from a GGUF file.
 
 The mapping mirrors transformers' legacy (dequantizing) loader for these architectures
 (``LlamaTensorProcessor``, ``Gemma2TensorProcessor``), so the loaded model computes the same
@@ -175,4 +178,56 @@ def apply_rope_freqs(model, gguf_path: str) -> bool:
         if isinstance(getattr(m, "original_inv_freq", None), torch.Tensor):
             m.original_inv_freq = scaled.clone()
     return True
+
+
+def apply_rope_scaling(model, gguf_path: str) -> bool:
+    """Apply the linear RoPE scaling the GGUF file's metadata states (``<arch>.rope.scaling.type``
+    ``linear``, ``<arch>.rope.scaling.factor``), which transformers 5.27 drops from Gemma 3's
+    global layers, to the layers llama.cpp scales: the global (``full_attention``) layers of a
+    model whose rotary embedding is per layer type, else every layer.  The inverse frequencies are
+    divided by the factor, as transformers' "linear" RoPE computes them, and the config states the
+    scaling.  Nothing changes when the file states none, or when transformers built the layers
+    with a scaling of their own.  Returns whether it applied the scaling."""
+    from gguf import GGUFReader
+
+    fields = GGUFReader(gguf_path).fields
+
+    def value(name: str):
+        f = fields.get(name)
+        if f is None:
+            return None
+        part = f.parts[f.data[0]]
+        return part.tobytes().decode() if part.dtype == "uint8" else part.tolist()[0]
+
+    arch = value("general.architecture")
+    kind, factor = value(f"{arch}.rope.scaling.type"), value(f"{arch}.rope.scaling.factor")
+    if kind != "linear" or not factor or factor == 1.0:
+        return False
+    params = model.config.get_text_config().rope_parameters
+    layered = isinstance(params.get("full_attention"), dict)
+    scaled = params["full_attention"] if layered else params
+    if scaled.get("rope_type", "default") != "default":
+        return False
+    name = "full_attention_inv_freq" if layered else "inv_freq"
+    rotary = [m for m in model.modules() if isinstance(getattr(m, name, None), torch.Tensor)]
+    if not rotary:
+        raise ValueError(f"{gguf_path} states linear RoPE scaling but the model has no {name}")
+    for m in rotary:
+        setattr(m, name, getattr(m, name) / factor)
+        original = name.replace("inv_freq", "original_inv_freq")
+        if isinstance(getattr(m, original, None), torch.Tensor):
+            setattr(m, original, getattr(m, name).clone())
+    scaled.update(rope_type="linear", factor=float(factor))
+    return True
+
+
+def complete(model, gguf_path: str) -> dict[str, bool]:
+    """What transformers' GGUF loading leaves out, as llama.cpp computes it, on a model loaded from
+    ``gguf_path``: ``apply_rope_freqs``, ``apply_rope_scaling`` and ``pack_tied_lm_head``.  Returns
+    which of them changed the model."""
+    return {
+        "rope_freqs": apply_rope_freqs(model, gguf_path),
+        "rope_scaling": apply_rope_scaling(model, gguf_path),
+        "tied_lm_head": pack_tied_lm_head(model, gguf_path),
+    }
 

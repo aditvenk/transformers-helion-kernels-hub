@@ -15,8 +15,8 @@ model = AutoModelForCausalLM.from_pretrained("bartowski/Meta-Llama-3.1-8B-Instru
                                              gguf_file="Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
                                              device_map="mps")
 path = hf_hub_download("bartowski/Meta-Llama-3.1-8B-Instruct-GGUF", "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf")
-gguf_archs.apply_rope_freqs(model, path)   # Llama 3.1's RoPE scaling, which transformers drops
-gguf_archs.pack_tied_lm_head(model, path)  # a tied LM head (Gemma 3) packed, as llama.cpp keeps it
+gguf_archs.complete(model, path)  # what transformers' GGUF loading drops: Llama 3.1's and Gemma 3's
+                                  # RoPE scaling; a tied LM head (Gemma 3) packed, as llama.cpp keeps it
 helionize(model)        # quantized linears, gated MLP, RMSNorm, attention -> Helion
 ```
 
