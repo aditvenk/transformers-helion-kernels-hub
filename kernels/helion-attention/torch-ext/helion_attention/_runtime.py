@@ -123,11 +123,29 @@ class ConfigTables:
             self._cache = fresh
 
 
+def _normalized(bound, seed: object) -> object:
+    """``seed`` as the compiler normalizes it for ``bound``: the options it leaves out get the
+    values the compiled kernel would run with, among them those whose default depends on the
+    others (num_warps under a fragment row split is 1).  The search transfers a seed into its
+    own coordinates from the options the seed names, filling the rest with the search's
+    defaults, and times what that decodes to: a shared-tile seed without num_warps took the
+    search's 4, under which a row split and shared fragments are no options, and was timed
+    without them (a config that does not compile).  A seed the spec refuses stays as given."""
+    import helion
+
+    cfg = dict(seed.config if isinstance(seed, helion.Config) else seed)
+    try:
+        bound.config_spec.normalize(cfg)
+    except Exception:  # noqa: BLE001 - the search reports a seed it cannot transfer
+        return seed
+    return helion.Config(**cfg)
+
+
 def autotune(kernel, args: Sequence[object], level: str, seeds: Sequence[object] = ()) -> dict:
     """Helion's autotuner on ``args`` at effort ``level``, its initial population seeded with
     ``seeds`` (the call site's default configs: tiles its author knows serve the kernel, which a
-    search stepping one key at a time from its own seeds may not reach); returns the best config
-    as a dict."""
+    search stepping one key at a time from its own seeds may not reach), each normalized for the
+    kernel first (``_normalized``); returns the best config as a dict."""
     settings = kernel.settings
     saved = (settings.autotune_effort, settings.autotune_budget_seconds, settings.autotune_seed_configs)
     budget = os.environ.get("HELION_HUB_AUTOTUNE_BUDGET_SECONDS")
@@ -135,10 +153,11 @@ def autotune(kernel, args: Sequence[object], level: str, seeds: Sequence[object]
         settings.autotune_effort = level
         if budget:
             settings.autotune_budget_seconds = int(budget)
+        bound = kernel.bind(tuple(args))
         if seeds:
-            settings.autotune_seed_configs = list(seeds)
+            settings.autotune_seed_configs = [_normalized(bound, s) for s in seeds]
         start = time.time()
-        config = kernel.bind(tuple(args)).autotune(tuple(args), force=True)
+        config = bound.autotune(tuple(args), force=True)
         _log(f"autotuned {kernel.name} at {level} in {time.time() - start:.1f}s: {dict(config)}")
         return dict(config)
     finally:

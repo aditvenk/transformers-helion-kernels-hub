@@ -154,3 +154,32 @@ def test_rows_match_dequantized(load, ggml_type):
         out = mod.gguf_rows(dev, idx, ggml_type)
         torch.testing.assert_close(out.cpu(), dense[ids], rtol=1e-6, atol=1e-6)
     assert mod.gguf_rows(dev.cpu(), torch.tensor([1]), ggml_type) is None  # CPU: transformers' path
+
+
+def test_autotune_seeds_are_normalized(load, monkeypatch):
+    """A runtime autotune hands Helion's search the call site's seeds as the compiler normalizes them: the options a
+    seed leaves out (num_warps, whose default under a fragment row split is 1) filled in, every option it names
+    kept.  Transferred raw, the shared tile took the search's num_warps=4 and lost its row split and sharing."""
+    import helion
+
+    mod = load("helion-gguf-linear")
+    sk, rt, seed = mod.split_kernels, mod._runtime, mod.linear.SHARED_TILE
+    split = sk.repack(torch.from_numpy(random_blocks(Q4_K, 128, 1024)).to(DEV), Q4_K)
+    args = (torch.zeros(256, 1024, device=DEV, dtype=torch.float16), split["lo"], split["sm"], split["dd"])
+    norm = rt._normalized(sk.q4s_mm_h.bind(args), seed)
+    assert {k: norm.config[k] for k in seed.config} == dict(seed.config)
+    assert norm.config["num_warps"] == 1
+    seen = []
+
+    class Bound:
+        config_spec = sk.q4s_mm_h.bind(args).config_spec
+
+        def autotune(self, call_args, force):
+            seen.extend(sk.q4s_mm_h.settings.autotune_seed_configs)
+            return helion.Config(block_sizes=[32, 32, 32], num_warps=4)
+
+    monkeypatch.setattr(sk.q4s_mm_h, "bind", lambda call_args: Bound())
+    before = sk.q4s_mm_h.settings.autotune_seed_configs
+    assert rt.autotune(sk.q4s_mm_h, args, "quick", seeds=[seed])["num_warps"] == 4
+    assert [dict(s.config) for s in seen] == [dict(norm.config)]
+    assert sk.q4s_mm_h.settings.autotune_seed_configs == before
