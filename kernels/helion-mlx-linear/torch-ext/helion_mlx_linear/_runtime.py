@@ -7,7 +7,8 @@ the shape it was specialized for (``"q4s_mm|8|5120|17408"``).  The kernel comes 
 2. a config for the key in this device's tables: the user's cache first
    (``$HELION_HUB_CACHE/<repo>/<device>.json``, which runtime autotuning writes), then the
    table shipped with the kernel (``configs/<device>.json`` beside this file);
-3. Helion's autotuner, run on the call's own arguments, when ``HELION_HUB_AUTOTUNE_EFFORT`` is
+3. Helion's autotuner, run on the call's own arguments (or on the arguments the call site gives
+   to tune on: synthetic ones of a representative size), when ``HELION_HUB_AUTOTUNE_EFFORT`` is
    ``quick`` or ``full`` and the call site allows it (kernels that update a tensor in place
    are not tuned on live arguments); the pick goes to the user's cache;
 4. the call site's default configs, the first that compiles.
@@ -166,11 +167,14 @@ class Compiler:
         tunable: bool = True,
         memo: object = None,
         derive: Callable[[dict], Sequence[object]] | None = None,
+        tune_args: Callable[[], Sequence[object]] | None = None,
     ):
         """The compiled kernel for ``key`` (see the module docstring), or ``None`` when no
         config compiles.  ``memo`` keys the in-process cache when the compiled code depends on
         more than ``key`` (a dynamic kernel's specialization).  ``derive`` maps a table config
-        to the configs to try (a two-root kernel derives its configs from one root's)."""
+        to the configs to try (a two-root kernel derives its configs from one root's).
+        ``tune_args`` builds the arguments an autotune runs on instead of ``args`` (called only
+        when it tunes); the pick is compiled for ``args``."""
         import helion
 
         memo_key = (kernel, key, memo, _static_spec(kernel, args))
@@ -185,7 +189,7 @@ class Compiler:
         level = effort()
         if stored is None and tunable and level != "none" and derive is None:
             try:
-                tuned = autotune(kernel, args, level)
+                tuned = autotune(kernel, tune_args() if tune_args else args, level)
                 self.tables.put(key, tuned)
                 candidates.append(tuned)
             except Exception as error:  # noqa: BLE001 - fall back to the defaults

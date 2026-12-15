@@ -269,7 +269,7 @@ def _spec(a) -> tuple:
 
 # Upper bounds of the cached-length buckets a config key names. The best tiles and splits over 300
 # keys are not those over 4000, and a config tuned over the first decode token served every context,
-# so each bucket keeps a config of its own, tuned at its first use.
+# so each bucket keeps a config of its own, tuned at its top length whichever length comes first.
 KV_BUCKETS = (256, 1024, 4096, 16384)
 
 
@@ -279,21 +279,37 @@ def kv_bucket(s: int) -> str:
     return "|s" + next((str(b) for b in KV_BUCKETS if s <= b), "large")
 
 
-def _run(kernel, args, key, default, hkv, s, fallback=None):
-    """``key`` is the shape's key without its cached-length bucket; ``s`` keys pick the bucket.  A table entry
-    for the bucket comes first; an entry without a bucket (tables written before buckets existed) serves every
-    bucket, as a stored config (nothing is tuned for it); ``fallback``: a table key whose config to try before
-    ``default`` when neither exists (the same shape with keys and values in the queries' dtype, for a float16
-    cache)."""
+def tune_length(s: int) -> int:
+    """The keys' length the config of ``s`` keys' bucket is tuned at: the bucket's top (256, 1024, 4096,
+    16384), where its decode time goes; ``|slarge`` at the call's own ``s``."""
+    return next((b for b in KV_BUCKETS if s <= b), s)
+
+
+def padded(t: torch.Tensor, n: int) -> torch.Tensor:
+    """``t`` [H, S, D] (keys or values) continued to ``n`` rows with random values in its dtype, rows
+    contiguous as the kernels read them: synthetic keys and values to tune a bucket's config on."""
+    if t.shape[1] >= n:
+        return t
+    out = torch.randn(t.shape[0], n, t.shape[2], device=t.device).to(t.dtype)
+    out[:, : t.shape[1]] = t
+    return out
+
+
+def _compiled(kernel, args, key, default, hkv, s, fallback=None, tune_args=None):
+    """The compiled kernel for ``args``.  ``key`` is the shape's key without its cached-length bucket; ``s``
+    keys pick the bucket.  A table entry for the bucket comes first; an entry without a bucket (tables written
+    before buckets existed) serves every bucket, as a stored config (nothing is tuned for it); ``fallback``: a
+    table key whose config to try before ``default`` when neither exists (the same shape with keys and values in
+    the queries' dtype, for a float16 cache); ``tune_args`` builds the arguments a bucket is tuned on (at its
+    ``tune_length``)."""
     # the kernels specialize on the key/value heads, which neither the key nor _spec records
     memo = (hkv, *(_spec(a) for a in args))
     bucketed = key + kv_bucket(s)
     if TABLES.get(bucketed) is None and TABLES.get(key) is not None:
-        fn = COMPILER.compiled(kernel, args, bucketed, [TABLES.get(key), default], memo=memo, tunable=False)
-        return fn(*args)
+        return COMPILER.compiled(kernel, args, bucketed, [TABLES.get(key), default], memo=memo, tunable=False)
     stored = (TABLES.get(fallback + kv_bucket(s)) or TABLES.get(fallback)) if fallback else None
-    fn = COMPILER.compiled(kernel, args, bucketed, [stored, default] if stored else [default], memo=memo)
-    return fn(*args)
+    return COMPILER.compiled(kernel, args, bucketed, [stored, default] if stored else [default], memo=memo,
+                             tune_args=tune_args)
 
 
 def split_plan(rows: int, s: int, d: int, g: int, dtype: torch.dtype) -> tuple[int, dict]:
@@ -343,23 +359,35 @@ def gqa_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: floa
     win = window if window and window > 0 else NO_WINDOW
     dt = str(q.dtype).removeprefix("torch.")
     kv = "" if k.dtype == q.dtype else "|kv" + str(k.dtype).removeprefix("torch.")  # a float16 cache
-    if rows <= DECODE_MAX_ROWS:
-        chunk, cfg = decode_plan(rows)
-        tag = f"rows{rows}|d{d}|g{g}|c{chunk}|{dt}"  # rows exactly: attn_decode specializes on them
-        acc, m, l = _run(attn_decode, (qr, k, v, chunk, g, sc, win), f"attn_decode|{tag}{kv}", cfg, hkv, s)
-        out = _run(attn_merge, (acc, m, l, qr), f"attn_merge|d{d}|{dt}", MERGE_CONFIG, hkv, s)
-    elif rows <= SPLIT_MAX_ROWS:
-        chunk, cfg = split_plan(rows, s, d, g, q.dtype)
-        tag = f"rows{cfg['block_sizes'][1]}|d{d}|g{g}|c{chunk}|{dt}"
-        acc, m, l = _run(attn_split, (qr, k, v, chunk, g, sc, win), f"attn_split|{tag}{kv}", cfg, hkv, s,
-                         fallback=f"attn_split|{tag}" if kv else None)
-        out = _run(attn_combine, (acc, m, l, qr), f"attn_combine|{tag}", {"block_sizes": [1, 1], "num_warps": 4},
-                   hkv, s)
+    n = tune_length(s)
+
+    def synthetic(*rest):
+        # the call's queries over keys and values continued to the bucket's tune length
+        return lambda: (qr, padded(k, n), padded(v, n), *rest)
+
+    if rows <= DECODE_MAX_ROWS or rows <= SPLIT_MAX_ROWS:
+        if rows <= DECODE_MAX_ROWS:
+            chunk, cfg = decode_plan(rows)
+            tag = f"rows{rows}|d{d}|g{g}|c{chunk}|{dt}"  # rows exactly: attn_decode specializes on them
+            parts, merge = (attn_decode, f"attn_decode|{tag}{kv}", None), (attn_merge, f"attn_merge|d{d}|{dt}",
+                                                                         MERGE_CONFIG)
+        else:
+            chunk, cfg = split_plan(rows, s, d, g, q.dtype)
+            tag = f"rows{cfg['block_sizes'][1]}|d{d}|g{g}|c{chunk}|{dt}"
+            parts = (attn_split, f"attn_split|{tag}{kv}", f"attn_split|{tag}" if kv else None)
+            merge = (attn_combine, f"attn_combine|{tag}", {"block_sizes": [1, 1], "num_warps": 4})
+        tune_parts = synthetic(chunk, g, sc, win)
+        part = _compiled(parts[0], (qr, k, v, chunk, g, sc, win), parts[1], cfg, hkv, s, fallback=parts[2],
+                         tune_args=tune_parts)
+        acc, m, l = part(qr, k, v, chunk, g, sc, win)
+        # the merge is tuned on the partial results of the synthetic keys' chunks
+        out = _compiled(merge[0], (acc, m, l, qr), merge[1], merge[2], hkv, s,
+                        tune_args=lambda: (*part(*tune_parts()), qr))(acc, m, l, qr)
     else:
         key = f"attn_rows|d{d}|g{g}|{dt}"
-        out = _run(attn_rows, (qr, k, v, g, sc, win), key + kv,
-                   {"block_sizes": [1, 16, 64], "num_warps": 8, "metal_matmul": "mpp"}, hkv, s,
-                   fallback=key if kv else None)
+        out = _compiled(attn_rows, (qr, k, v, g, sc, win), key + kv,
+                        {"block_sizes": [1, 16, 64], "num_warps": 8, "metal_matmul": "mpp"}, hkv, s,
+                        fallback=key if kv else None, tune_args=synthetic(g, sc, win))(qr, k, v, g, sc, win)
     if t == 1:
         return out.view(1, h, d)
     return out.view(hkv, t, g, d).permute(1, 0, 2, 3).reshape(t, h, d)

@@ -95,7 +95,8 @@ def test_kv_buckets(load):
 
 def test_config_keys_name_the_bucket(load, monkeypatch):
     # An entry without a bucket (a table from before buckets) serves every bucket and tunes nothing; a key
-    # without any entry is compiled under its bucket's key, so that bucket tunes at its first use.
+    # without any entry is compiled under its bucket's key, so that bucket tunes (on tune_args) when first
+    # called.
     att = _attention_module(load)
     tables = {"k|old": {"block_sizes": [1]}}
     calls = []
@@ -106,15 +107,55 @@ def test_config_keys_name_the_bucket(load, monkeypatch):
 
     monkeypatch.setattr(att.TABLES, "get", tables.get)
     monkeypatch.setattr(att.COMPILER, "compiled", compiled)
-    att._run(None, (), "k|old", {"d": 1}, 8, 300)
+    att._compiled(None, (), "k|old", {"d": 1}, 8, 300)
     assert calls[-1] == ("k|old|s1024", [{"block_sizes": [1]}, {"d": 1}], False)
     tables["k|old|s1024"] = {"block_sizes": [2]}
-    att._run(None, (), "k|old", {"d": 1}, 8, 300)
+    att._compiled(None, (), "k|old", {"d": 1}, 8, 300)
     assert calls[-1] == ("k|old|s1024", [{"d": 1}], True)
-    att._run(None, (), "k|new", {"d": 1}, 8, 5000)
+    att._compiled(None, (), "k|new", {"d": 1}, 8, 5000)
     assert calls[-1] == ("k|new|s16384", [{"d": 1}], True)
     # The float16-cache key falls back to the queries' dtype key, its bucket first.
     tables["k|q|s16384"] = {"block_sizes": [3]}
-    att._run(None, (), "k|q|kvfloat16", {"d": 1}, 8, 5000, fallback="k|q")
+    att._compiled(None, (), "k|q|kvfloat16", {"d": 1}, 8, 5000, fallback="k|q")
     assert calls[-1] == ("k|q|kvfloat16|s16384", [{"block_sizes": [3]}, {"d": 1}], True)
+
+
+def test_buckets_tune_at_their_top_length(load, monkeypatch):
+    # A bucket's first call tunes on synthetic keys and values continued to the bucket's top length
+    # (here 300 keys: |s1024), and the merge on the partial results over them; the call itself still
+    # computes over its own 300 keys.
+    att = _attention_module(load)
+    rt = importlib.import_module(load("helion-attention").__name__ + "._runtime")
+    seen = []
+
+    def fake_autotune(kernel, args, level):
+        seen.append((kernel.name, [tuple(a.shape) for a in args if isinstance(a, torch.Tensor)]))
+        raise RuntimeError("no search in this test")  # the call falls back to its defaults
+
+    monkeypatch.setattr(rt, "autotune", fake_autotune)
+    monkeypatch.setenv("HELION_HUB_AUTOTUNE_EFFORT", "quick")
+    monkeypatch.setattr(att.TABLES, "get", lambda key: None)
+    monkeypatch.setattr(att.COMPILER, "_compiled", {})
+    assert [att.tune_length(s) for s in (1, 300, 4097, 20000)] == [256, 1024, 16384, 20000]
+    torch.manual_seed(0)
+    h, hkv, d, s = 32, 8, 128, 300
+    q = torch.randn(h, 1, d, device=DEV)
+    k = torch.randn(hkv, s, d, device=DEV)
+    v = torch.randn(hkv, s, d, device=DEV)
+    scale = 1.0 / math.sqrt(d)
+    out = att.gqa_attention(q, k, v, scale)
+    torch.testing.assert_close(out, reference(q, k, v, scale, 0), rtol=2e-4, atol=2e-4)
+    chunks = 1024 // att.DECODE_CHUNK
+    assert ("attn_decode", [(hkv, h // hkv, d), (hkv, 1024, d), (hkv, 1024, d)]) in seen
+    assert any(name == "attn_merge" and shapes[0][0] == chunks for name, shapes in seen)
+    # 16 query tokens (attn_split, then attn_combine) over 1100 keys tune over 4096; 96 tokens (attn_rows)
+    # over 300 keys over 1024.
+    for t, s, n, name in ((16, 1100, 4096, "attn_split"), (96, 300, 1024, "attn_rows")):
+        seen.clear()
+        q = torch.randn(h, t, d, device=DEV)
+        k = torch.randn(hkv, s, d, device=DEV)
+        v = torch.randn(hkv, s, d, device=DEV)
+        out = att.gqa_attention(q, k, v, scale)
+        torch.testing.assert_close(out, reference(q, k, v, scale, 0), rtol=2e-4, atol=2e-4)
+        assert any(k_name == name and shapes[1] == (hkv, n, d) for k_name, shapes in seen), seen
 
