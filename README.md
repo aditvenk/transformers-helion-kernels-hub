@@ -25,6 +25,10 @@ model, path = load_mlx("mlx-community/Meta-Llama-3.1-8B-Instruct-4bit")   # or M
 helionize(model)
 ```
 
+`load_mlx` builds the model in the dtype the checkpoint stores its scales in (float16 for the
+mlx-community checkpoints, whatever their config.json says), which is what mlx-lm computes in;
+`load_mlx(..., dtype=torch.bfloat16)` picks another.
+
 ## Kernels
 
 Each directory under `kernels/` is a Hub kernel repository, laid out as kernel-builder lays out a
@@ -68,7 +72,7 @@ cache in float32; llama.cpp keeps its cache in float16 by default. `helionize` s
 and values as float16: half the bytes attention reads and half the cache's memory (Llama 3.1 8B at 32K tokens:
 4.3 GB instead of 8.6 GB). Keys and values are rounded once, when written; `helion-attention` reads float16 keys
 and values beside float32 queries. Only for the helionized model (its forwards set the storage dtype; other
-models' caches keep theirs) and only for float32 models (bfloat16 mlx checkpoints keep bfloat16).
+models' caches keep theirs) and only for float32 models (mlx checkpoints keep their float16 or bfloat16).
 `helionize(model, kv_cache_dtype="float32")` or `HELION_HUB_KV_CACHE_DTYPE=float32` keeps float32. Without
 `helionize`: `kv = kernels.get_kernel(...).kv_cache; kv.install(); kv.store_as(model, torch.float16)`.
 

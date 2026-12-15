@@ -15,12 +15,15 @@ mlx converts some weights on the way in.  ``load_mlx`` undoes that, for:
   ``1 + w``) and conv weight layout.
 
 The token embedding, quantized like the linears, is dequantized to the model's dtype
-(transformers' Metal quantization converts linears only).
+(transformers' Metal quantization converts linears only).  The model's dtype is by default the
+one the checkpoint stores its scales in, which mlx-lm computes in (float16 for the
+mlx-community checkpoints, whatever their config.json says).
 """
 
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 
 import torch
@@ -113,15 +116,25 @@ def _hf_name(key: str) -> str | None:
     return key
 
 
-def load_mlx(repo_or_path: str, device: str = "mps", dtype: torch.dtype = torch.bfloat16):
-    """A transformers causal LM with ``MetalLinear`` linears from an mlx 4-bit checkpoint.
-    Returns ``(model, path)``."""
+def stored_dtype(path: Path) -> torch.dtype:
+    """The dtype an mlx checkpoint stores its quantization scales in: the dtype mlx-lm computes it in."""
+    shard = min(path.glob("*.safetensors"))
+    with shard.open("rb") as f:
+        header = json.loads(f.read(struct.unpack("<Q", f.read(8))[0]))
+    kind = next(v["dtype"] for k, v in header.items() if k.endswith(".scales"))
+    return {"F16": torch.float16, "BF16": torch.bfloat16, "F32": torch.float32}[kind]
+
+
+def load_mlx(repo_or_path: str, device: str = "mps", dtype: torch.dtype | None = None):
+    """A transformers causal LM with ``MetalLinear`` linears from an mlx 4-bit checkpoint, in ``dtype``
+    (by default ``stored_dtype``: what mlx-lm computes in).  Returns ``(model, path)``."""
     from safetensors import safe_open
     from transformers import GenerationConfig
     from transformers.integrations.metal_quantization import replace_with_metal_linear
     from transformers.utils.quantization_config import MetalConfig
 
     path = resolve(repo_or_path)
+    dtype = dtype or stored_dtype(path)
     raw = json.loads((path / "config.json").read_text())
     model_type = raw.get("model_type")
     text = dict(raw.get("text_config", raw))
