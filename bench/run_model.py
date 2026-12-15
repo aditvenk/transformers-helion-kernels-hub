@@ -66,14 +66,16 @@ def load(name: str, mode: str):
 
             gguf_archs.pack_tied_lm_head(model, hf_hub_download(spec["repo"], spec["file"]))
     else:
-        # transformers 5.26 asks the Hub for version 1 of the MLX kernels, which has no build for
-        # torch 2.15; version 2 has one (MLX's own kernels and dispatch, the version 1 API kept)
-        import transformers.integrations.metal_quantization as mq
-        from kernels import get_kernel
-
         from transformers_helion_kernels_hub.mlx_checkpoint import load_mlx
 
-        mq._metal_kernel = get_kernel("kernels-community/mlx-quantization-metal-kernels", version=2)
+        if mode != "helion":
+            # transformers 5.26 asks the Hub for version 1 of the MLX kernels, which has no build for
+            # torch 2.15; version 2 has one (MLX's own kernels and dispatch, the version 1 API kept).
+            # Helion's layers replace every MetalLinear forward, so a helionized model never calls it.
+            import transformers.integrations.metal_quantization as mq
+            from kernels import get_kernel
+
+            mq._metal_kernel = get_kernel("kernels-community/mlx-quantization-metal-kernels", version=2)
         model, path = load_mlx(spec["repo"])
         tok = AutoTokenizer.from_pretrained(str(path))
     model.eval()
