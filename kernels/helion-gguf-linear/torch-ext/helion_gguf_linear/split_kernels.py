@@ -610,14 +610,16 @@ def q8_0_dense(blocks: torch.Tensor) -> torch.Tensor:
     return (q * d).reshape(n, -1).contiguous()
 
 
-# ------------------------------------------------------------ prefill, f16 operands (opt-in)
+# --------------------------------------------- past 16 rows: float16 operands, as llama.cpp's
 
 
 @helion.kernel(backend="metal", static_shapes=True)
 def q4s_mm_h(x: torch.Tensor, lo: torch.Tensor, sm: torch.Tensor, dd: torch.Tensor) -> torch.Tensor:
-    """``q4s_mm`` with float16 operands and a float32 accumulator, as llama.cpp's prefill runs:
-    ``x`` arrives in float16 (MPP reads it in place; a float32 x converted in the kernel would
-    be staged), the dequantized weight is rounded to float16."""
+    """``q4s_mm`` with float16 operands and a float32 accumulator, as llama.cpp's matrix-matrix
+    kernels compute past 16 rows (``linear.PRECISION``): ``x`` arrives in float16 (MPP reads it
+    in place; a float32 x converted in the kernel would be staged), the dequantized weight is
+    rounded to float16.  An M5's neural accelerators run matmuls on float16 operands, on float32
+    ones no faster than the 8x8 simdgroup MMAs."""
     m, k = x.size()
     n = lo.size(0)
     out = torch.empty([m, n], dtype=F32, device=x.device)

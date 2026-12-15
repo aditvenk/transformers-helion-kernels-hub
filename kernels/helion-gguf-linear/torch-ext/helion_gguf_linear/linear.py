@@ -11,6 +11,19 @@ Kernels are compiled per shape (static shapes).  Row counts up to 16 compile for
 count; more rows are padded up to a bucket (multiples of 16 up to 64, then powers of two) and
 the padded rows' outputs dropped.  Configs come from ``_runtime`` (this device's tables, runtime
 autotuning, else the defaults below), keyed ``"<kernel>|<row bucket>|<N>|<K>"``.
+
+Operand precision of the split layout's kernels (``HELION_HUB_GGUF_PRECISION``): ``llamacpp``
+(the default) computes what llama.cpp's Metal kernels compute for these types (release b13311):
+up to 16 rows its mat-vec and few-row matrix kernels multiply float32 activations by the weight
+dequantized to float32; past 16 rows its matrix-matrix kernels dequantize the weight to float16
+and multiply it by activations held to a 10-bit mantissa, accumulating in float32
+(``split_kernels.MM_H``).  On an M5 that kernel hands its float32 activations to matmul2d with
+relaxed precision, which truncates them to TF32 (10-bit mantissa, rounded toward zero, float32's
+exponent range: measured); on GPUs without the tensor API it stages them as float16.  Here they
+are rounded to float16 on every GPU: on an M5 the same mantissa, rounded to nearest, within
+float16's range (``bench/linear_input_range.py`` checks real models' inputs against it).
+``float32``: float32 operands at every row count.  The GGUF blocks' kernels (``split=False``)
+keep float32 operands.
 """
 
 from __future__ import annotations
@@ -41,10 +54,13 @@ _KERNELS = {
 GEMV_MAX = 2
 #: rows up to which the split layout's SIMT GEMV runs (above: the matrix-unit kernel)
 SPLIT_GEMV_MAX = 2
-# opt-in: prefill matmuls (128+ rows) with float16 operands and float32 accumulation, as
-# llama.cpp runs them (~7% faster on M4 Max; outputs within ~3e-4 relative of float32)
-PREFILL_F16 = os.environ.get("HELION_HUB_PREFILL_F16", "0") == "1"
-PREFILL_MIN_ROWS = 128
+PRECISIONS = ("llamacpp", "float32")
+PRECISION = os.environ.get("HELION_HUB_GGUF_PRECISION", "llamacpp").strip().lower() or "llamacpp"
+if PRECISION not in PRECISIONS:
+    raise ValueError(f"HELION_HUB_GGUF_PRECISION={PRECISION!r}: expected one of {PRECISIONS}")
+#: the fewest rows llama.cpp multiplies in float16 (its matrix-matrix kernels; fewer rows take its
+#: mat-vec and few-row kernels, in float32)
+F16_MIN_ROWS = 17
 PAIR_MAX_ROWS = 64
 
 
@@ -101,13 +117,14 @@ def gguf_matmul(blocks: torch.Tensor, x: torch.Tensor, ggml_type: int, out_featu
 # ------------------------------------------------------------------------------ split layout
 def split_kernel(ggml_type: int, mb: int):
     """The split-layout kernel for a row bucket: GEMV at one row, the two-row GEMV at two,
-    matrix-unit tiles above."""
+    matrix-unit tiles above, with float16 operands past 16 rows (``PRECISION``; a bucket is
+    past 16 exactly when its rows are)."""
     gemv_k, mm_k, _ = sk.KERNELS[ggml_type]
     if mb == 1:
         return gemv_k
     if mb <= SPLIT_GEMV_MAX:
         return sk.GEMV2[ggml_type]
-    if PREFILL_F16 and mb >= PREFILL_MIN_ROWS:
+    if PRECISION == "llamacpp" and mb >= F16_MIN_ROWS:
         return sk.MM_H[ggml_type]
     return mm_k
 
@@ -118,8 +135,6 @@ def split_config(kernel, mb: int) -> helion.Config:
         return helion.Config(block_sizes=[64, mb, 2 if mb == 1 else 8], num_threads=[64, 1, 2], num_warps=4)
     if kernel.name.endswith("_gemv"):
         return helion.Config(block_sizes=[32, mb, 4], num_threads=[32, 1, 2], num_warps=2)
-    if kernel.name.endswith("_mm_h"):
-        return helion.Config(block_sizes=[32, 32, 32], num_warps=4, metal_matmul="fragment")
     if mb <= 64:
         return helion.Config(block_sizes=[16, 32 if mb > 16 else 16, 128], num_warps=8, metal_matmul="fragment")
     return helion.Config(block_sizes=[32, 32, 32], num_warps=4, metal_matmul="fragment")

@@ -22,6 +22,16 @@ def random_blocks(ggml_type: int, rows: int, k: int, seed: int = 0) -> np.ndarra
     return b.reshape(rows, nb * BYTES[ggml_type])
 
 
+def assert_matmul_close(out: torch.Tensor, x: torch.Tensor, w: torch.Tensor) -> None:
+    """``out`` = x @ w.T up to float32 accumulation: within 2e-5 of the sum of the products'
+    magnitudes (random blocks' scales span float16's range, so outputs can be small sums of large
+    products), against the float64 product of the same operands."""
+    ref = x.double() @ w.double().T
+    bound = 2e-5 * (x.double().abs() @ w.double().abs().T) + 1e-6
+    err = (out.cpu().double() - ref).abs()
+    assert bool((err <= bound).all()), f"max error / bound {float((err / bound).max()):.3g}"
+
+
 def dequantized(blocks: np.ndarray, ggml_type: int) -> torch.Tensor:
     from gguf import GGMLQuantizationType, quants
 
@@ -29,19 +39,37 @@ def dequantized(blocks: np.ndarray, ggml_type: int) -> torch.Tensor:
 
 
 @pytest.mark.parametrize("ggml_type", [Q4_K, Q5_K, Q6_K])
-@pytest.mark.parametrize("m", [1, 2, 3, 8, 16, 40])
+@pytest.mark.parametrize("m", [1, 2, 3, 8, 16, 17, 40])
 def test_matmul_matches_dequantized(load, ggml_type, m):
+    """Up to 16 rows float32 operands; past 16 rows (llama.cpp's matrix-matrix kernels) x and the
+    dequantized weight rounded to float16, products accumulated in float32."""
     mod = load("helion-gguf-linear")
     n, k = 96, 1024
     blocks = random_blocks(ggml_type, n, k)
-    x = torch.randn(m, k)
-    ref = x @ dequantized(blocks, ggml_type).T
+    x = torch.randn(m, k, generator=torch.Generator().manual_seed(m))
     w = torch.from_numpy(blocks).to(DEV)
-    out = mod.gguf_matmul(w, x.to(DEV), ggml_type, n)
-    torch.testing.assert_close(out.cpu(), ref, rtol=1e-4, atol=1e-3)
     split = mod.split_kernels.repack(w, ggml_type)
+    w32 = dequantized(blocks, ggml_type)
+    out = mod.gguf_matmul(w, x.to(DEV), ggml_type, n)  # the GGUF blocks' kernels: float32 at every row count
+    assert_matmul_close(out, x, w32)
     out = mod.split_matmul(split, x.to(DEV), ggml_type)
-    torch.testing.assert_close(out.cpu(), ref, rtol=1e-4, atol=1e-3)
+    if m > 16:
+        assert_matmul_close(out, x.half(), w32.half())
+    else:
+        assert_matmul_close(out, x, w32)
+
+
+@pytest.mark.parametrize("ggml_type", [Q4_K, Q6_K])
+def test_float32_precision_option(load, monkeypatch, ggml_type):
+    """``HELION_HUB_GGUF_PRECISION=float32`` (``linear.PRECISION``) keeps float32 operands past 16 rows."""
+    mod = load("helion-gguf-linear")
+    monkeypatch.setattr(mod.linear, "PRECISION", "float32")
+    n, k, m = 96, 1024, 40
+    blocks = random_blocks(ggml_type, n, k)
+    x = torch.randn(m, k, generator=torch.Generator().manual_seed(0))
+    split = mod.split_kernels.repack(torch.from_numpy(blocks).to(DEV), ggml_type)
+    out = mod.split_matmul(split, x.to(DEV), ggml_type)
+    assert_matmul_close(out, x, dequantized(blocks, ggml_type))
 
 
 @pytest.mark.parametrize("m", [1, 2, 8, 16])

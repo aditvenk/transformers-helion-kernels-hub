@@ -80,6 +80,35 @@ models' caches keep theirs) and only for float32 models (mlx checkpoints keep th
 `helionize(model, kv_cache_dtype="float32")` or `HELION_HUB_KV_CACHE_DTYPE=float32` keeps float32. Without
 `helionize`: `kv = kernels.get_kernel(...).kv_cache; kv.install(); kv.store_as(model, torch.float16)`.
 
+## Matmul precision
+
+Each quantized linear computes, at every row count, what the engine of its checkpoint's format computes
+(the baseline a Helion result is compared with):
+
+- **GGUF**, as llama.cpp's Metal kernels (release b13311): up to 16 rows (its mat-vec and few-row matrix
+  kernels) float32 activations times the weight dequantized to float32; past 16 rows (its matrix-matrix
+  kernels) the weight dequantized to float16 times the activations at a 10-bit mantissa, accumulated in
+  float32. On an M5, llama.cpp hands its float32 activations to `matmul2d` with relaxed precision, which
+  truncates them to TF32 (measured): a 10-bit mantissa with float32's exponent range. On GPUs without the
+  tensor API it rounds them to float16. Helion rounds them to float16 on every GPU: on an M5 that is the
+  same mantissa, rounded to nearest instead of truncated, within float16's range (largest finite value
+  65504) instead of float32's (Helion's Metal matmuls have no relaxed-precision mode that takes float32
+  operands). Over Track 4's check text no linear input comes near that range:
+  `bench/linear_input_range.py` measured at most 478 (Llama 3.1 8B), 7460 (Gemma 3 12B) and 559
+  (Qwen3.5 27B), and fails at 3e4. `HELION_HUB_GGUF_PRECISION=float32` keeps float32 operands at every
+  row count (the GGUF blocks' kernels, `helionize(split=False)`, always do).
+- **mlx 4-bit**, as MLX's `quantized_matmul` on an M5 (MLX 0.32.5): where it takes its
+  neural-accelerator kernels the dequantized weight rounded to the activations' dtype, accumulated in
+  float32; where it takes its mat-vec kernels float32 weights. `mlx_rounds` follows its routing per row
+  count and shape: these checkpoints' linears round from 4 rows; a layer narrower than 512 outputs (Qwen3.5's
+  beta and alpha projections) keeps float32 weights up to MLX's matrix kernels' row limit (13 rows at
+  K 5120). `HELION_HUB_MLX_PRECISION=float32` keeps float32 weights.
+
+An M5's neural accelerators run matmuls on float16 and bfloat16 operands, and on float32 ones no faster
+than the 8x8 simdgroup MMAs: on an M5 Max, Llama 3.1 8B Q4_K_M prefilled 512 tokens 3.0x as fast with
+float16 operands past 16 rows as with float32 ones (2859 against 959 tokens/s, each with its quick-tuned
+tiles).
+
 ## Configs and runtime autotuning
 
 Each kernel ships tuned configs per device (`torch-ext/<package>/configs/<device>.json`, e.g.
@@ -93,6 +122,8 @@ Each kernel ships tuned configs per device (`torch-ext/<package>/configs/<device
 | `HELION_HUB_CACHE` | where tuned configs are kept (default `~/.cache/helion-hub/<kernel>/<device>.json`) |
 | `HELION_HUB_SHIPPED_CONFIGS=0` | ignore the shipped tables (with an empty cache: the kernels' default configs) |
 | `HELION_HUB_KV_CACHE_DTYPE=float16` (default) / `float32` | the dtype `helionize` keeps a float32 model's KV cache in |
+| `HELION_HUB_GGUF_PRECISION=llamacpp` (default) / `float32` | GGUF linears' operands past 16 rows: float16, as llama.cpp's; or float32 (see Matmul precision) |
+| `HELION_HUB_MLX_PRECISION=mlx` (default) / `float32` | mlx 4-bit linears' weights: rounded to the activations' dtype where MLX rounds them; or float32 (see Matmul precision) |
 | `HELION_HUB_LOG=1` | log each autotune and its time |
 
 Kernels that update a tensor in place (the Gated DeltaNet's states) are never tuned on live

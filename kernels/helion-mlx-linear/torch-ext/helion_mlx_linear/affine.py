@@ -3,8 +3,18 @@
 compiled once per shape.
 
 - one or two rows: ``aff_gemvw`` (a lane per code word);
-- 3 to 127 rows: ``aff_mm`` (matrix units, float32 operands), exact row counts up to 16;
-- 128 rows and more (prefill): ``aff_mm_h`` (operands in x's dtype, float32 accumulation).
+- three rows and more: ``aff_mm_h`` (operands in x's dtype, float32 accumulation) where MLX rounds
+  the weight (``mlx_rounds``), else ``aff_mm`` (float32 operands); exact row counts up to 16,
+  buckets above.
+
+Operand precision (``HELION_HUB_MLX_PRECISION``): ``mlx`` (the default) computes what MLX's
+``quantized_matmul`` computes on an M5 (MLX 0.32.5): its mat-vec kernels multiply in float32, its
+neural-accelerator kernels round the dequantized weight to x's dtype and accumulate in float32, and
+``mlx_rounds`` routes each row count and shape as its ``dispatch_qmm_t`` does (from 4 rows for these
+checkpoints' linears; a layer narrower than 512 outputs, such as Qwen3.5's beta and alpha
+projections, keeps float32 up to MLX's matrix kernels' row limit).  On a GPU without neural
+accelerators (an M4) MLX routes differently (its 4-16-row kernel keeps float32 weights); the M5's
+routing is mirrored there too.  ``float32`` keeps float32 weights at every row count.
 
 ``affine_matmul_pair`` and ``affine_gdn_input`` run two or four weights that read one input in
 one launch.  Each returns None where it does not apply (another bit width or group size), and
@@ -14,6 +24,7 @@ tables, runtime autotuning, else the defaults below), keyed ``"<kernel>|<row buc
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import torch
@@ -26,7 +37,10 @@ from ._runtime import Compiler, ConfigTables
 
 F32 = torch.float32
 GROUPS = (32, 64, 128)
-PREFILL_MIN_ROWS = 128
+PRECISIONS = ("mlx", "float32")
+PRECISION = os.environ.get("HELION_HUB_MLX_PRECISION", "mlx").strip().lower() or "mlx"
+if PRECISION not in PRECISIONS:
+    raise ValueError(f"HELION_HUB_MLX_PRECISION={PRECISION!r}: expected one of {PRECISIONS}")
 PAIR_MAX_ROWS = 64
 TABLES = ConfigTables("helion-mlx-linear", Path(__file__).resolve().parent)
 COMPILER = Compiler(TABLES)
@@ -55,12 +69,50 @@ def supports(mod) -> bool:
             and mod.weight.dtype in (torch.uint32, torch.int32) and mod.weight.dim() == 2)
 
 
-def kernel_for(rows: int, dtype: torch.dtype):
-    if rows <= 2:
+def qmv_batch_limit(k: int, n: int) -> int:
+    """MLX 0.32.5's ``get_qmv_batch_limit`` on an M5 (GPU generation 17, not an Ultra): the fewest
+    rows of x its quantized matmul gives its matrix kernels."""
+    if k <= 2048 and n <= 2048:
+        return 33
+    if k <= 4096 and n <= 4096:
+        return 25
+    return 13
+
+
+def mlx_rounds(m: int, n: int, k: int, group: int) -> bool:
+    """Whether MLX 0.32.5's ``quantized_matmul`` of ``m`` rows of float16 or bfloat16 x by a 4-bit
+    affine [n, k] weight (transposed, group ``group``) on an M5 rounds the dequantized weight to x's
+    dtype: its ``dispatch_qmm_t`` gives
+
+    - up to 16 rows, from 4, to ``affine_qmv_nax`` where k % 128 == 0, n >= 512, k >= 1024 and
+      n % 32 == 0 (rounds);
+    - from 8 rows below the batch limit (``qmv_batch_limit``), with m * n >= 16384, to the split-K
+      NAX kernel where n % 64 == 0, k % 64 == 0, k % group == 0, a two-way split fits 256
+      threadgroups ((n / 64) * ceil(m / bm) * 2 <= 256, bm 32 up to 32 rows, else 64) and
+      k % (2 * max(64, group)) == 0 (rounds);
+    - from the batch limit to its matrix kernels (round, NAX or not);
+    - every other case to its mat-vec kernels (``affine_qmv_fast``, ``affine_qmv``,
+      ``affine_qmv_wide``: float32)."""
+    if 4 <= m <= 16 and k % 128 == 0 and n >= 512 and k >= 1024 and n % 32 == 0:
+        return True
+    limit = qmv_batch_limit(k, n)
+    if 8 <= m < limit and m * n >= 16384 and n % 64 == 0 and k % 64 == 0 and k % group == 0:
+        bm = 32 if m <= 32 else 64
+        if (n // 64) * -(-m // bm) * 2 <= 256 and k % (2 * max(64, group)) == 0:
+            return True
+    return m >= limit
+
+
+def rounds(m: int, n: int, k: int, group: int, dtype: torch.dtype) -> bool:
+    """Whether ``m`` rows of ``dtype`` multiply this weight rounded to ``dtype`` (``PRECISION``)."""
+    return PRECISION == "mlx" and dtype in (torch.bfloat16, torch.float16) and mlx_rounds(m, n, k, group)
+
+
+def kernel_for(m: int, n: int, k: int, group: int, dtype: torch.dtype):
+    """The kernel for ``m`` rows of x (the exact count, not its bucket) by a [n, k] weight."""
+    if m <= 2:
         return ak.aff_gemvw
-    if rows >= PREFILL_MIN_ROWS and dtype in (torch.bfloat16, torch.float16):
-        return ak.aff_mm_h
-    return ak.aff_mm
+    return ak.aff_mm_h if rounds(m, n, k, group, dtype) else ak.aff_mm
 
 
 def default_config(kernel, mb: int) -> helion.Config:
@@ -106,9 +158,9 @@ def affine_matmul(mod, x: torch.Tensor) -> torch.Tensor | None:
     if not supports(mod):
         return None
     xf, m, mb, rows = _rows(x)
-    kernel = kernel_for(mb, xf.dtype)
-    args = (xf, _words(mod), mod.scales, mod.qbiases)
     n, k = mod.out_features, mod.in_features
+    kernel = kernel_for(m, n, k, mod.group_size, xf.dtype)
+    args = (xf, _words(mod), mod.scales, mod.qbiases)
     fn = COMPILER.compiled(kernel, args, _key(kernel, mb, n, k, xf.dtype), _defaults(kernel, mb, n, k),
                            memo=(rows, xf.dtype))
     if fn is None:
@@ -161,9 +213,11 @@ def affine_matmul_pair(m1, m2, x: torch.Tensor):
     if x.shape[0] > PAIR_MAX_ROWS:
         return None
     xf, m, mb, rows = _rows(x)
-    single = kernel_for(mb, xf.dtype)
-    kernel = ak.aff_gemvw_pair if single is ak.aff_gemvw else ak.aff_mm_pair
     n1, n2, k = m1.out_features, m2.out_features, m1.in_features
+    single = kernel_for(m, n1, k, m1.group_size, xf.dtype)
+    if kernel_for(m, n2, k, m2.group_size, xf.dtype) is not single:
+        return None  # MLX rounds one weight and not the other: two launches
+    kernel = {ak.aff_gemvw: ak.aff_gemvw_pair, ak.aff_mm: ak.aff_mm_pair, ak.aff_mm_h: ak.aff_mm_h_pair}[single]
     wide = m1 if n1 >= n2 else m2
     base = COMPILER.tune_pair_base(single, (xf, _words(wide), wide.scales, wide.qbiases),
                                    _key(single, mb, max(n1, n2), k, xf.dtype))
@@ -196,9 +250,18 @@ def affine_gdn_input(qkv, z, b, a, x: torch.Tensor):
     if any(mod.bias is not None for mod in mods) or x.shape[0] > 16:
         return None
     m = x.shape[0]
-    kernel = ak.aff_gdn_in_gemvw if m <= 2 else ak.aff_gdn_in_mm
     xf = x.contiguous()
     args = (xf, *[t for mod in mods for t in (_words(mod), mod.scales, mod.qbiases)])
-    key = f"{kernel.name}|{m}|{'x'.join(str(mod.out_features) for mod in mods)}|{xf.shape[1]}|{str(xf.dtype)[6:]}"
+    if m <= 2:
+        kernel = ak.aff_gdn_in_gemvw
+        tag = ""
+    else:
+        # each projection rounded as MLX rounds it (the beta and alpha projections, 48 outputs, not below 13 rows)
+        kernel = ak.aff_gdn_in_mm
+        flags = [int(rounds(m, mod.out_features, mod.in_features, mod.group_size, xf.dtype)) for mod in mods]
+        args = (*args, *flags)
+        tag = "|r" + "".join(map(str, flags))
+    key = (f"{kernel.name}|{m}|{'x'.join(str(mod.out_features) for mod in mods)}|{xf.shape[1]}|{str(xf.dtype)[6:]}"
+           f"{tag}")
     fn = COMPILER.compiled(kernel, args, key, _gdn_configs(kernel, m), tunable=False)
     return None if fn is None else fn(*args)

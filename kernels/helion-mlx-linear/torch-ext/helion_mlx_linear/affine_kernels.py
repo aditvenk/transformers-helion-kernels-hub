@@ -8,8 +8,8 @@ A weight ``[N, K]`` is stored as
 - ``s``, ``b``: ``[N, K / G]`` scales and biases, one per group of ``G`` weights along K (64 for
   mlx-lm's checkpoints), so a weight is ``s * q + b``.
 
-x and the output have the model's dtype (bfloat16 for these checkpoints); every product and sum
-is float32, as in mlx-lm's kernels.
+x and the output have the model's dtype (float16 for mlx-community's checkpoints: the dtype their
+scales are stored in, which mlx-lm computes in); every sum is float32, as in MLX's kernels.
 
 - ``aff_gemvw``: one or two rows.  A lane per code word: the word's 8 codes are multiplied in
   place (``word & (15 << 4j)`` is the code times ``16**j``, against x scaled by ``16**-j``,
@@ -17,8 +17,12 @@ is float32, as in mlx-lm's kernels.
 - ``aff_mm``: three or more rows, on the matrix units: each K tile of the weight is dequantized
   in registers and multiplied as an 8x8 fragment matmul (float32 operands, the same rate as
   float16 on M4).
-- ``aff_mm_pair``, ``aff_gemvw_pair``: two weights on one input in one launch (an MLP's gate and
-  up projections): one launch instead of two.
+- ``aff_mm_h``: ``aff_mm`` with the dequantized weight rounded to x's dtype (float16 or
+  bfloat16 operands, float32 accumulation), as MLX's neural-accelerator kernels compute
+  (``affine.mlx_rounds`` says where); an M5's neural accelerators run matmuls on half and bfloat
+  operands, on float ones no faster than the 8x8 simdgroup MMAs.
+- ``aff_mm_pair``, ``aff_mm_h_pair``, ``aff_gemvw_pair``: two weights on one input in one launch
+  (an MLP's gate and up projections): one launch instead of two.
 - ``aff_gdn_in_gemvw``, ``aff_gdn_in_mm``: the Gated DeltaNet layer's four input projections (qkv,
   z, beta and alpha logits) in one launch.
 """
@@ -168,7 +172,8 @@ def aff_mm(x: torch.Tensor, w: torch.Tensor, s: torch.Tensor, b: torch.Tensor) -
 @helion.kernel(backend="metal", static_shapes=True)
 def aff_mm_h(x: torch.Tensor, w: torch.Tensor, s: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     """``aff_mm`` with operands in x's dtype (bfloat16 or float16; float32 accumulation): the
-    dequantized weight is rounded to that dtype before the multiply, as a prefill's tiles do."""
+    dequantized weight is rounded to that dtype before the multiply, as MLX's kernels round it
+    from 4 rows."""
     m, k = x.size()
     n = w.size(0)
     gs = k // s.size(1)
@@ -214,17 +219,53 @@ def aff_mm_pair(x: torch.Tensor, w1: torch.Tensor, s1: torch.Tensor, b1: torch.T
 
 
 @helion.kernel(backend="metal", static_shapes=True)
+def aff_mm_h_pair(x: torch.Tensor, w1: torch.Tensor, s1: torch.Tensor, b1: torch.Tensor,
+                  w2: torch.Tensor, s2: torch.Tensor, b2: torch.Tensor):
+    """``aff_mm_h`` of two weights on one x, in one launch."""
+    m, k = x.size()
+    n1 = w1.size(0)
+    n2 = w2.size(0)
+    gs = k // s1.size(1)
+    out1 = torch.empty([m, n1], dtype=x.dtype, device=x.device)
+    out2 = torch.empty([m, n2], dtype=x.dtype, device=x.device)
+    for tile_m, tile_n in hl.tile([m, n1]):
+        acc = hl.zeros([tile_m, tile_n], dtype=F32)
+        for tile_k in hl.tile(k):
+            kk = tile_k.index
+            q = (w1[tile_n, kk // 8] >> (4 * (kk % 8))[None, :]) & 15
+            deq = s1[tile_n, kk // gs].to(F32) * q.to(F32) + b1[tile_n, kk // gs].to(F32)
+            acc = hl.dot(x[tile_m, tile_k], deq.to(x.dtype).T, acc=acc)
+        out1[tile_m, tile_n] = acc.to(out1.dtype)
+    for tile_m2, tile_n2 in hl.tile([m, n2]):
+        acc2 = hl.zeros([tile_m2, tile_n2], dtype=F32)
+        for tile_k2 in hl.tile(k):
+            kk2 = tile_k2.index
+            q2 = (w2[tile_n2, kk2 // 8] >> (4 * (kk2 % 8))[None, :]) & 15
+            deq2 = s2[tile_n2, kk2 // gs].to(F32) * q2.to(F32) + b2[tile_n2, kk2 // gs].to(F32)
+            acc2 = hl.dot(x[tile_m2, tile_k2], deq2.to(x.dtype).T, acc=acc2)
+        out2[tile_m2, tile_n2] = acc2.to(out2.dtype)
+    return out1, out2
+
+
+@helion.kernel(backend="metal", static_shapes=True)
 def aff_gdn_in_mm(x: torch.Tensor, w1: torch.Tensor, s1: torch.Tensor, b1: torch.Tensor,
                   w2: torch.Tensor, s2: torch.Tensor, b2: torch.Tensor,
                   w3: torch.Tensor, s3: torch.Tensor, b3: torch.Tensor,
-                  w4: torch.Tensor, s4: torch.Tensor, b4: torch.Tensor):
-    """``aff_gdn_in_gemvw`` for three or more rows, on the matrix units."""
+                  w4: torch.Tensor, s4: torch.Tensor, b4: torch.Tensor,
+                  r1: int, r2: int, r3: int, r4: int):
+    """``aff_gdn_in_gemvw`` for three or more rows, on the matrix units (float32 operands); a weight
+    whose flag ``r<i>`` is 1 is rounded to x's dtype first (``affine.mlx_rounds``: the products of
+    x's dtype MLX's kernels form, accumulated in float32)."""
     m, k = x.size()
     n1 = w1.size(0)
     n2 = w2.size(0)
     n3 = w3.size(0)
     n4 = w4.size(0)
     gs = k // s1.size(1)
+    r1 = hl.specialize(r1)
+    r2 = hl.specialize(r2)
+    r3 = hl.specialize(r3)
+    r4 = hl.specialize(r4)
     out1 = torch.empty([m, n1], dtype=x.dtype, device=x.device)
     out2 = torch.empty([m, n2], dtype=x.dtype, device=x.device)
     out3 = torch.empty([m, n3], dtype=x.dtype, device=x.device)
@@ -235,6 +276,8 @@ def aff_gdn_in_mm(x: torch.Tensor, w1: torch.Tensor, s1: torch.Tensor, b1: torch
             kk = tile_k.index
             q = (w1[tile_n, kk // 8] >> (4 * (kk % 8))[None, :]) & 15
             deq = s1[tile_n, kk // gs].to(F32) * q.to(F32) + b1[tile_n, kk // gs].to(F32)
+            if r1:
+                deq = deq.to(x.dtype).to(F32)
             acc = torch.addmm(acc, x[tile_m, tile_k].to(F32), deq.T)
         out1[tile_m, tile_n] = acc.to(out1.dtype)
     for tile_m2, tile_n2 in hl.tile([m, n2]):
@@ -243,6 +286,8 @@ def aff_gdn_in_mm(x: torch.Tensor, w1: torch.Tensor, s1: torch.Tensor, b1: torch
             kk2 = tile_k2.index
             q2 = (w2[tile_n2, kk2 // 8] >> (4 * (kk2 % 8))[None, :]) & 15
             deq2 = s2[tile_n2, kk2 // gs].to(F32) * q2.to(F32) + b2[tile_n2, kk2 // gs].to(F32)
+            if r2:
+                deq2 = deq2.to(x.dtype).to(F32)
             acc2 = torch.addmm(acc2, x[tile_m2, tile_k2].to(F32), deq2.T)
         out2[tile_m2, tile_n2] = acc2.to(out2.dtype)
     for tile_m3, tile_n3 in hl.tile([m, n3]):
@@ -251,6 +296,8 @@ def aff_gdn_in_mm(x: torch.Tensor, w1: torch.Tensor, s1: torch.Tensor, b1: torch
             kk3 = tile_k3.index
             q3 = (w3[tile_n3, kk3 // 8] >> (4 * (kk3 % 8))[None, :]) & 15
             deq3 = s3[tile_n3, kk3 // gs].to(F32) * q3.to(F32) + b3[tile_n3, kk3 // gs].to(F32)
+            if r3:
+                deq3 = deq3.to(x.dtype).to(F32)
             acc3 = torch.addmm(acc3, x[tile_m3, tile_k3].to(F32), deq3.T)
         out3[tile_m3, tile_n3] = acc3.to(out3.dtype)
     for tile_m4, tile_n4 in hl.tile([m, n4]):
@@ -259,6 +306,8 @@ def aff_gdn_in_mm(x: torch.Tensor, w1: torch.Tensor, s1: torch.Tensor, b1: torch
             kk4 = tile_k4.index
             q4 = (w4[tile_n4, kk4 // 8] >> (4 * (kk4 % 8))[None, :]) & 15
             deq4 = s4[tile_n4, kk4 // gs].to(F32) * q4.to(F32) + b4[tile_n4, kk4 // gs].to(F32)
+            if r4:
+                deq4 = deq4.to(x.dtype).to(F32)
             acc4 = torch.addmm(acc4, x[tile_m4, tile_k4].to(F32), deq4.T)
         out4[tile_m4, tile_n4] = acc4.to(out4.dtype)
     return out1, out2, out3, out4

@@ -18,21 +18,84 @@ def metal_linear(n: int, k: int, group: int, seed: int = 0):
                                  bits=4, group_size=group, in_features=k, out_features=n)
 
 
+def reference(mod, lin, x, rounded: bool) -> torch.Tensor:
+    """x @ W.T in float64 with W dequantized in float32, rounded to x's dtype when ``rounded``
+    (MLX's kernels from 4 rows), then rounded to x's dtype as the kernels' outputs are."""
+    w = mod.dequantize(lin.weight, lin.scales, lin.qbiases).cpu()
+    if rounded:
+        w = w.to(x.dtype)
+    return (x.cpu().double() @ w.double().T).to(x.dtype)
+
+
+# Parametrization: dtype x group x rows x outputs.  Rows and outputs pick the routes of MLX's
+# dispatch_qmm_t (mat-vec below 4 rows; 512 outputs take the 4-16-row NAX kernel, 96 outputs stay on
+# the mat-vec kernels up to the batch limit of 33 rows); the groups and dtypes are the format's.
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("group", [32, 64, 128])
-@pytest.mark.parametrize("m", [1, 2, 5, 16, 40])
-def test_matmul_matches_dequantized(load, group, m):
+@pytest.mark.parametrize("m", [1, 2, 3, 4, 5, 16, 40])
+@pytest.mark.parametrize("n", [96, 512])
+def test_matmul_matches_dequantized(load, group, m, n, dtype):
+    """The weight rounded to x's dtype exactly where MLX's quantized_matmul rounds it on an M5
+    (``mlx_rounds``), float32 elsewhere.  Outputs are x's dtype: within an output ulp or two of the
+    float64 product of the same operands."""
     mod = load("helion-mlx-linear")
-    lin = metal_linear(96, 1024, group)
-    x = torch.randn(m, 1024, device=DEV, dtype=torch.bfloat16)
-    ref = x.float() @ mod.dequantize(lin.weight, lin.scales, lin.qbiases).float().T
+    lin = metal_linear(n, 1024, group)
+    lin.scales, lin.qbiases = lin.scales.to(dtype), lin.qbiases.to(dtype)
+    x = torch.randn(m, 1024, device=DEV, dtype=dtype)
     out = mod.affine_matmul(lin, x)
-    torch.testing.assert_close(out.float(), ref, rtol=2e-2, atol=2e-2)
+    ref = reference(mod, lin, x, rounded=mod.affine.mlx_rounds(m, n, 1024, group))
+    tol = 1.6e-2 if dtype == torch.bfloat16 else 2e-3  # about two output ulps
+    torch.testing.assert_close(out.cpu().float(), ref.float(), rtol=tol, atol=tol)
 
 
-@pytest.mark.parametrize("m", [1, 2, 8])
+def test_mlx_routing(load):
+    """``mlx_rounds`` against MLX 0.32.5's dispatch_qmm_t on an M5, case by case."""
+    r = load("helion-mlx-linear").affine.mlx_rounds
+    # Llama 3.1 8B: q/o 4096 x 4096, k/v 1024 x 4096, gate/up 14336 x 4096, down 4096 x 14336
+    assert [r(m, 4096, 4096, 64) for m in (1, 2, 3, 4, 16)] == [False, False, False, True, True]
+    assert all(r(m, 1024, 4096, 64) for m in (4, 16, 17, 24, 25, 512))  # NAX, split-K, matrix kernels
+    assert all(r(m, 14336, 4096, 64) for m in (4, 16, 17, 2048))
+    assert all(r(m, 4096, 14336, 64) for m in (4, 13, 17))
+    # Qwen3.5 27B's beta/alpha projections (48 x 5120): mat-vec up to the batch limit of 13 rows
+    assert [r(m, 48, 5120, 64) for m in (4, 12, 13, 16)] == [False, False, True, True]
+    # 96 outputs, K 1024: no NAX mat-vec (N < 512), no split-K (N % 64), batch limit 33
+    assert [r(m, 96, 1024, 64) for m in (4, 16, 32, 33)] == [False, False, False, True]
+    # split-K needs a two-way split within 256 threadgroups: 4096 outputs at 17-24 rows, K 4096
+    assert r(17, 4096, 4096, 64) and r(24, 4096, 4096, 64)
+
+
+def test_float32_precision_option(load, monkeypatch):
+    """``HELION_HUB_MLX_PRECISION=float32`` (``affine.PRECISION``) keeps float32 weights from 4 rows."""
+    mod = load("helion-mlx-linear")
+    monkeypatch.setattr(mod.affine, "PRECISION", "float32")
+    lin = metal_linear(96, 1024, 64)
+    lin.scales, lin.qbiases = lin.scales.half(), lin.qbiases.half()
+    x = torch.randn(40, 1024, device=DEV, dtype=torch.float16)
+    out = mod.affine_matmul(lin, x)
+    torch.testing.assert_close(out.cpu().float(), reference(mod, lin, x, rounded=False).float(), rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("m", [3, 8, 13])
+def test_gdn_input_rounds_each_projection_as_mlx(load, m):
+    """Qwen3.5's four input projections in one launch: qkv and z (512 outputs) rounded from 4 rows, beta
+    and alpha (48 outputs) float32 below MLX's batch limit of 13 rows (K 5120)."""
+    mod = load("helion-mlx-linear")
+    k = 5120
+    mods = [metal_linear(n, k, 64, seed) for seed, n in enumerate((512, 512, 48, 48))]
+    for lin in mods:
+        lin.scales, lin.qbiases = lin.scales.half(), lin.qbiases.half()
+    x = torch.randn(m, k, device=DEV, dtype=torch.float16)
+    outs = mod.affine_gdn_input(*mods, x)
+    assert outs is not None
+    for lin, out in zip(mods, outs, strict=True):
+        ref = reference(mod, lin, x, rounded=mod.affine.mlx_rounds(m, lin.out_features, k, 64))
+        torch.testing.assert_close(out.cpu().float(), ref.float(), rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("m", [1, 2, 3, 8, 40])
 def test_pair_matches_two_matmuls(load, m):
     mod = load("helion-mlx-linear")
-    a, b = metal_linear(128, 1024, 64, 1), metal_linear(64, 1024, 64, 2)
+    a, b = metal_linear(512, 1024, 64, 1), metal_linear(512, 1024, 64, 2)
     x = torch.randn(m, 1024, device=DEV, dtype=torch.bfloat16)
     y1, y2 = mod.affine_matmul_pair(a, b, x)
     torch.testing.assert_close(y1.float(), mod.affine_matmul(a, x).float(), rtol=1e-2, atol=1e-2)
