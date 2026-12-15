@@ -610,6 +610,21 @@ def q8_0_dense(blocks: torch.Tensor) -> torch.Tensor:
     return (q * d).reshape(n, -1).contiguous()
 
 
+@helion.kernel(backend="metal", static_shapes=True)
+def dense_mm(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    """x [M, K] @ w.T for a dense weight w [N, K] (``q8_0_dense``'s: the small Q8_0 projections) on
+    the matrix units, x and w both float32 or both float16, float32 accumulation and output."""
+    m, k = x.size()
+    n = w.size(0)
+    out = torch.empty([m, n], dtype=F32, device=x.device)
+    for tile_m, tile_n in hl.tile([m, n]):
+        acc = hl.zeros([tile_m, tile_n], dtype=F32)
+        for tile_k in hl.tile(k):
+            acc = hl.dot(x[tile_m, tile_k], w[tile_n, tile_k].T, acc=acc)
+        out[tile_m, tile_n] = acc
+    return out
+
+
 # --------------------------------------------- past 16 rows: float16 operands, as llama.cpp's
 
 

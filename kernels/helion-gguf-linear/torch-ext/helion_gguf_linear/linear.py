@@ -189,6 +189,34 @@ def split_matmul(split: dict, x: torch.Tensor, ggml_type: int, memo: dict | None
     return out[:m] if rows != m else out
 
 
+def dense_matmul(mod, x: torch.Tensor, memo: dict | None = None) -> torch.Tensor:
+    """x [M, K] @ W.T for a GgufLinear kept dense (``helion_dense``: the small Q8_0 projections,
+    float32) on ``split_kernels.dense_mm``, at llama.cpp's precision for Q8_0 (``PRECISION``): float32
+    operands up to 16 rows (its mat-vec kernels), the weight and x rounded to float16 past 16 rows
+    (its matrix-matrix kernel dequantizes Q8_0 to half).  ``memo``: as ``split_matmul``'s."""
+    m = x.shape[0]
+    if memo is not None and (hit := memo.get((m, x.dtype, x.device, PRECISION))) is not None:
+        fn, w, want, rows = hit
+        out = fn(_pad_rows(x if x.dtype == want else x.to(want), rows), w)
+        return out[:m] if rows != m else out
+    mb = bucket(m)
+    rows = m if m <= 16 else mb
+    want = torch.float16 if PRECISION == "llamacpp" and mb >= F16_MIN_ROWS else F32
+    w = mod.helion_dense
+    if want == torch.float16:
+        w = mod.__dict__.get("helion_dense16")
+        if w is None:
+            w = mod.helion_dense16 = mod.helion_dense.half()
+    xf = _pad_rows(x if x.dtype == want else x.to(want), rows)
+    kernel = sk.dense_mm
+    key = f"{kernel.name}|{mb}|{w.shape[0]}|{w.shape[1]}|{str(want)[6:]}"
+    fn = COMPILER.compiled(kernel, (xf, w), key, lambda: [split_config(sk.q4s_mm, mb)], memo=rows)
+    out = fn(xf, w)
+    if memo is not None:
+        memo[(m, x.dtype, x.device, PRECISION)] = (fn, w, want, rows)
+    return out[:m] if rows != m else out
+
+
 def pair_config(kernel, config: dict | helion.Config) -> list[helion.Config]:
     """Configs for a two-root kernel (``split_kernels.PAIRS``) from one root's config, most
     faithful first: each root takes the config's tiles.  A word-lane kernel declares its two

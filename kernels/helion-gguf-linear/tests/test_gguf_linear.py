@@ -113,3 +113,27 @@ def test_memo_repeats_the_dispatch(load, monkeypatch):
     assert pair_memo[(40, torch.float32, x.device, "llamacpp")] is False  # 17-64 rows: float16 singles
     # (1, 3 x2 dtypes, 40, 100) under llamacpp, then (40, 100) under float32
     assert len(memo) == 7 and {key[3] for key in memo} == {"llamacpp", "float32"}
+
+
+@pytest.mark.parametrize("m", [1, 3, 16, 17, 100])
+def test_dense_q8_0_projection(load, m):
+    """A small Q8_0 projection kept dense (Qwen3.5's beta and alpha) at llama.cpp's precision: float32
+    operands up to 16 rows, the weight and x rounded to float16 past 16 rows; repeated calls through the
+    memo give the same."""
+    mod = load("helion-gguf-linear")
+    n, k = 48, 1024
+    rng = np.random.default_rng(3)
+    blocks = np.zeros((n, k // 32, 34), dtype=np.uint8)
+    blocks[..., 0:2] = (rng.random((n, k // 32)) * 0.02 + 0.001).astype(np.float16).view(np.uint8).reshape(n, k // 32, 2)
+    blocks[..., 2:] = rng.integers(-127, 128, (n, k // 32, 32)).astype(np.int8).view(np.uint8)
+    lin = torch.nn.Module()
+    lin.helion_dense = mod.split_kernels.q8_0_dense(torch.from_numpy(blocks.reshape(n, -1)).to(DEV))
+    x = torch.randn(m, k, generator=torch.Generator().manual_seed(m)).to(DEV)
+    memo = {}
+    out = mod.linear.dense_matmul(lin, x, memo)
+    w = lin.helion_dense.cpu()
+    if m > 16:
+        assert_matmul_close(out, x.cpu().half(), w.half())
+    else:
+        assert_matmul_close(out, x.cpu(), w)
+    torch.testing.assert_close(mod.linear.dense_matmul(lin, x, memo), out, rtol=0, atol=0)
