@@ -10,7 +10,8 @@ the shape it was specialized for (``"q4s_mm|8|5120|17408"``).  The kernel comes 
 3. Helion's autotuner, run on the call's own arguments (or on the arguments the call site gives
    to tune on: synthetic ones of a representative size), when ``HELION_HUB_AUTOTUNE_EFFORT`` is
    ``quick`` or ``full`` and the call site allows it (kernels that update a tensor in place
-   are not tuned on live arguments); the pick goes to the user's cache;
+   are not tuned on live arguments), its search seeded with the call site's default configs;
+   the pick goes to the user's cache;
 4. the call site's default configs, the first that compiles.
 
 Environment:
@@ -122,21 +123,26 @@ class ConfigTables:
             self._cache = fresh
 
 
-def autotune(kernel, args: Sequence[object], level: str) -> dict:
-    """Helion's autotuner on ``args`` at effort ``level``; returns the best config as a dict."""
+def autotune(kernel, args: Sequence[object], level: str, seeds: Sequence[object] = ()) -> dict:
+    """Helion's autotuner on ``args`` at effort ``level``, its initial population seeded with
+    ``seeds`` (the call site's default configs: tiles its author knows serve the kernel, which a
+    search stepping one key at a time from its own seeds may not reach); returns the best config
+    as a dict."""
     settings = kernel.settings
-    saved = (settings.autotune_effort, settings.autotune_budget_seconds)
+    saved = (settings.autotune_effort, settings.autotune_budget_seconds, settings.autotune_seed_configs)
     budget = os.environ.get("HELION_HUB_AUTOTUNE_BUDGET_SECONDS")
     try:
         settings.autotune_effort = level
         if budget:
             settings.autotune_budget_seconds = int(budget)
+        if seeds:
+            settings.autotune_seed_configs = list(seeds)
         start = time.time()
         config = kernel.bind(tuple(args)).autotune(tuple(args), force=True)
         _log(f"autotuned {kernel.name} at {level} in {time.time() - start:.1f}s: {dict(config)}")
         return dict(config)
     finally:
-        settings.autotune_effort, settings.autotune_budget_seconds = saved
+        settings.autotune_effort, settings.autotune_budget_seconds, settings.autotune_seed_configs = saved
 
 
 def _static_spec(kernel, args: Sequence[object]) -> tuple | None:
@@ -187,14 +193,15 @@ class Compiler:
         if stored is not None:
             candidates.extend(derive(stored) if derive else [stored])
         level = effort()
+        fallback = list(defaults() if callable(defaults) else defaults)
         if stored is None and tunable and level != "none" and derive is None:
             try:
-                tuned = autotune(kernel, tune_args() if tune_args else args, level)
+                tuned = autotune(kernel, tune_args() if tune_args else args, level, seeds=fallback)
                 self.tables.put(key, tuned)
                 candidates.append(tuned)
             except Exception as error:  # noqa: BLE001 - fall back to the defaults
                 _log(f"autotune of {kernel.name} ({key}) failed: {type(error).__name__}: {error}")
-        candidates.extend(defaults() if callable(defaults) else defaults)
+        candidates.extend(fallback)
         fn = None
         for config in candidates:
             try:
@@ -205,14 +212,15 @@ class Compiler:
         self._compiled[memo_key] = fn if fn is not None else False
         return fn
 
-    def tune_pair_base(self, kernel, args: Sequence[object], key: str) -> dict | None:
-        """A one-root kernel's config for ``key``, tuned on ``args`` if allowed and absent:
-        the base a two-root kernel derives its configs from."""
+    def tune_pair_base(self, kernel, args: Sequence[object], key: str,
+                       seeds: Sequence[object] = ()) -> dict | None:
+        """A one-root kernel's config for ``key``, tuned on ``args`` (``seeds`` its search's
+        seeds) if allowed and absent: the base a two-root kernel derives its configs from."""
         stored = self.tables.get(key)
         level = effort()
         if stored is None and level != "none":
             try:
-                stored = autotune(kernel, args, level)
+                stored = autotune(kernel, args, level, seeds=seeds)
                 self.tables.put(key, stored)
             except Exception as error:  # noqa: BLE001
                 _log(f"autotune of {kernel.name} ({key}) failed: {type(error).__name__}: {error}")

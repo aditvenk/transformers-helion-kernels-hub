@@ -127,9 +127,11 @@ def test_buckets_tune_at_their_top_length(load, monkeypatch):
     att = _attention_module(load)
     rt = importlib.import_module(load("helion-attention").__name__ + "._runtime")
     seen = []
+    seeded = []
 
-    def fake_autotune(kernel, args, level):
+    def fake_autotune(kernel, args, level, seeds=()):
         seen.append((kernel.name, [tuple(a.shape) for a in args if isinstance(a, torch.Tensor)]))
+        seeded.append(len(seeds) > 0)  # each search starts from the call site's default configs
         raise RuntimeError("no search in this test")  # the call falls back to its defaults
 
     monkeypatch.setattr(rt, "autotune", fake_autotune)
@@ -158,4 +160,5 @@ def test_buckets_tune_at_their_top_length(load, monkeypatch):
         out = att.gqa_attention(q, k, v, scale)
         torch.testing.assert_close(out, reference(q, k, v, scale, 0), rtol=2e-4, atol=2e-4)
         assert any(k_name == name and shapes[1] == (hkv, n, d) for k_name, shapes in seen), seen
+    assert seeded and all(seeded)
 

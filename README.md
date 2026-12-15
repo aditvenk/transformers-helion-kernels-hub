@@ -117,7 +117,7 @@ Each kernel ships tuned configs per device (`torch-ext/<package>/configs/<device
 | variable | effect |
 |---|---|
 | `HELION_HUB_AUTOTUNE_EFFORT=none` (default) | the kernel's default config |
-| `HELION_HUB_AUTOTUNE_EFFORT=quick` / `full` | Helion's autotuner runs on the call's own arguments, at that effort, the first time the shape is seen; the pick is cached |
+| `HELION_HUB_AUTOTUNE_EFFORT=quick` / `full` | Helion's autotuner runs on the call's own arguments, at that effort, the first time the shape is seen, its search seeded with the kernel's default configs; the pick is cached |
 | `HELION_HUB_AUTOTUNE_BUDGET_SECONDS=N` | wall-clock cap per autotune |
 | `HELION_HUB_CACHE` | where tuned configs are kept (default `~/.cache/helion-hub/<kernel>/<device>.json`) |
 | `HELION_HUB_SHIPPED_CONFIGS=0` | ignore the shipped tables (with an empty cache: the kernels' default configs) |

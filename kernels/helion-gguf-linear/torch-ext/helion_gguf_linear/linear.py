@@ -129,6 +129,23 @@ def split_kernel(ggml_type: int, mb: int):
     return mm_k
 
 
+#: The float16 kernels' tile past 64 rows: 128 rows over 4 SIMD groups (32 each) by 32 columns, 64
+#: deep, the column tiles walked first, each K tile of the dequantized weight built once into a
+#: threadgroup tile all 4 SIMD groups read (``metal_fragment_share``), as llama.cpp's and MLX's
+#: neural-accelerator kernels build theirs once per threadgroup.  On an M5 Max it ran q4s_mm_h at
+#: 55-60 TFLOP/s and q6s_mm_h at 49-54 (512 and 2048 rows of Llama 3.1 8B's MLP), where quick runtime
+#: autotuning, which does not seed shared tiles, had picked unshared tiles at 32-50.
+SHARED_TILE = helion.Config(block_sizes=[128, 32, 64], loop_orders=[[1, 0]], metal_matmul="fragment",
+                            metal_fragment_row_split=4, metal_fragment_share=True)
+
+
+def split_configs(kernel, mb: int) -> list:
+    """The default configs for a row bucket, in order (the shared tile first past 64 rows)."""
+    if kernel.name.endswith("_mm_h") and mb > 64:
+        return [SHARED_TILE, split_config(kernel, mb)]
+    return [split_config(kernel, mb)]
+
+
 def split_config(kernel, mb: int) -> helion.Config:
     if kernel.name.endswith("_gemvw"):
         # a lane per code word: 64 lanes along K, 2 rows of W per thread at one row of x, 8 at two
@@ -158,7 +175,7 @@ def split_matmul(split: dict, x: torch.Tensor, ggml_type: int) -> torch.Tensor:
     kernel, xf, ts, m, mb, rows = _split_args(split, x, ggml_type)
     n = ts[0].shape[0]
     key = f"{kernel.name}|{mb}|{n}|{xf.shape[1]}"
-    fn = COMPILER.compiled(kernel, (xf, *ts), key, [split_config(kernel, mb)], memo=rows)
+    fn = COMPILER.compiled(kernel, (xf, *ts), key, split_configs(kernel, mb), memo=rows)
     out = fn(xf, *ts)
     return out[:m] if rows != m else out
 

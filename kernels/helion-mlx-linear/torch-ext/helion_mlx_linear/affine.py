@@ -115,6 +115,15 @@ def kernel_for(m: int, n: int, k: int, group: int, dtype: torch.dtype):
     return ak.aff_mm_h if rounds(m, n, k, group, dtype) else ak.aff_mm
 
 
+#: ``aff_mm_h``'s first default past 64 rows: 128 rows over 4 SIMD groups (32 each) by 32 columns, 64
+#: deep, the column tiles walked first, each K tile of the dequantized weight built once into a
+#: threadgroup tile all 4 SIMD groups read (``metal_fragment_share``), as MLX's ``affine_qmm_t_nax``
+#: builds it once per threadgroup (on an M5 Max 1.04-1.12x the unshared 32 x 32 tile at 512 and 2048
+#: x 14336 x 4096).
+SHARED_TILE = helion.Config(block_sizes=[128, 32, 64], loop_orders=[[1, 0]], metal_matmul="fragment",
+                            metal_fragment_row_split=4, metal_fragment_share=True)
+
+
 def default_config(kernel, mb: int) -> helion.Config:
     if kernel.name.endswith("gemvw"):
         # a lane per word: 64 lanes along K, 2 rows of W per thread at one row of x, 8 at two
@@ -135,6 +144,8 @@ def _defaults(kernel, mb: int, n: int, k: int) -> list:
     equiv = _SPLIT_EQUIV.get(kernel.name)
     if equiv is not None and (tuned := TABLES.shipped().get(f"{equiv}|{mb}|{n}|{k}")) is not None:
         out.append(tuned)
+    if kernel is ak.aff_mm_h and mb > 64:
+        out.append(SHARED_TILE)
     return out + [default_config(kernel, mb)]
 
 
