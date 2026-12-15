@@ -121,7 +121,7 @@ def _kv_dtype(value, kv) -> torch.dtype | None:
 def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = True, attention: bool = True,
               rope: bool = True, gated_delta_net: bool = True, split: bool = True, keep_ggml: bool | None = None,
               flush_every: int = 4, inplace_cache: bool = True, kv_cache_dtype: str | torch.dtype | None = "auto",
-              device: str = "mps"):
+              last_layer: bool = True, device: str = "mps"):
     """Kernelize ``model`` with Helion's layers and attention, in place; returns the model.
 
     - ``linears``: transformers' packed GGUF linears (``GgufLinear``: Q4_K, Q5_K, Q6_K) or Metal
@@ -146,6 +146,11 @@ def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = Tr
       keys and values are rounded once, when written), ``"float32"`` (as computed), or ``"auto"`` (the
       default): ``HELION_HUB_KV_CACHE_DTYPE``, float16 unless it says float32.  For this model only; models
       that compute in bfloat16 or float16 keep their dtype.
+    - ``last_layer``: a forward with ``logits_to_keep=k`` (a positive int: generate's prefill) runs the last
+      decoder layer's residual add, post-attention norm and MLP on the last k positions only, as llama.cpp
+      skips the last layer's FFN for positions without output (``last_layer``; Llama, Mistral, Qwen2/3 layers).
+      The KV cache and the kept logits are the full forward's (up to the kernels a k-row MLP takes); the
+      model's last hidden state then holds the kept positions only.
     """
     from kernels import Mode, kernelize, replace_kernel_forward_from_hub, use_kernel_mapping
 
@@ -208,5 +213,10 @@ def helionize(model, *, linears: bool = True, mlp: bool = True, norms: bool = Tr
         kv = load_kernel("helion-attention").kv_cache
         kv.install()
         kv.store_as(model, _kv_dtype(kv_cache_dtype, kv) if attention else None)
+    if last_layer:
+        from . import last_layer as last
+
+        if last.install(model):
+            layers["last_layer"] = "kept positions only"
     model._helion_layers = dict(layers)
     return model

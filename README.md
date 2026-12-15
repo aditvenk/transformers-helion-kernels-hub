@@ -57,7 +57,10 @@ Helion compiles the Metal kernels at run time, so one noarch variant serves ever
 `helionize` maps model classes to these layers: `GgufLinear` / `MetalLinear`, the gated MLPs of
 Llama, Mistral, Qwen2/3, Gemma 3, Qwen3.5 and Muse Glimmer (`GatedMLP`), their RMSNorms, the rotary
 embedding of the models whose attention calls transformers' `apply_rotary_pos_emb` hub layer (Llama,
-Mistral, Qwen2/3, Gemma 3 and most others), and `attn_implementation="helion"`. A layer or shape a kernel does not cover keeps transformers' own
+Mistral, Qwen2/3, Gemma 3 and most others), and `attn_implementation="helion"`. A forward that keeps the
+logits of its last positions only (`logits_to_keep=k`, as `generate`'s prefill and llama-bench's `pp` run it)
+computes the last decoder layer past its attention on those k positions alone, as llama.cpp skips the last
+layer's FFN for positions without output (`last_layer`; Llama-style layers); the KV cache is unchanged. A layer or shape a kernel does not cover keeps transformers' own
 path.
 
 ## KV cache
