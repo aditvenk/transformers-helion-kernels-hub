@@ -31,3 +31,20 @@ def test_norms_match_transformers(load, dtype, shape, kind):
     ref = reference(x, w, 1e-6, kind)
     tol = 1e-5 if dtype == torch.float32 else 1e-2
     torch.testing.assert_close(out, ref, rtol=tol, atol=tol)
+
+
+def test_memo_repeats_the_dispatch(load):
+    """One norm's memo across calls that change the shape, the dtype and the contiguity: each computes what
+    the full path computes."""
+    mod = load("helion-rmsnorm")
+    torch.manual_seed(0)
+    w = (torch.randn(4096, device=DEV) * 0.1).float()
+    memo = {}
+    for shape, dtype, contiguous in [((1, 4096), torch.float32, True), ((1, 4096), torch.float32, False),
+                                     ((7, 4096), torch.bfloat16, True), ((1, 1, 4096), torch.float32, True),
+                                     ((7, 4096), torch.float32, False), ((1, 4096), torch.bfloat16, True)]:
+        x = torch.randn(*shape, device=DEV, dtype=dtype) if contiguous else \
+            torch.randn(*shape[:-1], 8192, device=DEV, dtype=dtype)[..., ::2]
+        out = mod.norm(mod.rms_norm, x, w, 1e-6, memo)
+        torch.testing.assert_close(out, mod.norm(mod.rms_norm, x, w, 1e-6), rtol=0, atol=0)
+    assert len(memo) == 5

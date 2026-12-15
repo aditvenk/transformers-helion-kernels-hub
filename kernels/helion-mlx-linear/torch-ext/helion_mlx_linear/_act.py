@@ -54,13 +54,19 @@ def act_kind(act_fn) -> str | None:
 KERNELS = {"silu": silu_mul, "gelu_tanh": gelu_tanh_mul}
 
 
-def act_mul(compiler, kind: str, g: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
-    """``act(g) * u`` with the kernel for ``kind``; g, u [M, N]."""
-    kernel = KERNELS[kind]
+def act_mul(compiler, kind: str, g: torch.Tensor, u: torch.Tensor, memo: dict | None = None) -> torch.Tensor:
+    """``act(g) * u`` with the kernel for ``kind``; g, u [M, N].  ``memo`` (the caller's, one
+    per MLP) keeps the compiled kernel of each row specialization, for repeated calls."""
     g, u = g.contiguous(), u.contiguous()
     if u.dtype != g.dtype:
         u = u.to(g.dtype)
     rows = 0 if g.shape[0] == 0 else min(g.shape[0], 2)
+    fast = (kind, rows, g.shape[1], g.dtype, g.device)
+    if memo is not None and (fn := memo.get(fast)) is not None:
+        return fn(g, u)
+    kernel = KERNELS[kind]
     key = f"{kernel.name}|rows{rows}|{g.shape[1]}|{str(g.dtype).removeprefix('torch.')}"
     fn = compiler.compiled(kernel, (g, u), key, [{"block_sizes": [1, 512], "num_warps": 4}], memo=rows)
+    if memo is not None and fn is not None:
+        memo[fast] = fn
     return fn(g, u)

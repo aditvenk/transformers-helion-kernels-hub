@@ -71,9 +71,11 @@ def default_configs(t: int) -> list[helion.Config]:
     return [helion.Config(block_sizes=[1, bt, 64, 1, bt, 64], num_warps=2 * bt)]
 
 
-def apply_rotary(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor):
+def apply_rotary(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
+                 memo: tuple[dict, tuple] | None = None):
     """q [H, T, D], k [HKV, T, D] (the last dim contiguous), cos and sin [T, D] -> rotated q, k
-    [H, T, D] / [HKV, T, D], contiguous; None if no kernel covers them."""
+    [H, T, D] / [HKV, T, D], contiguous; None if no kernel covers them.  ``memo``: a dict and the
+    key under which to keep the compiled kernel and the sizes (``RotaryPosEmb``'s)."""
     h, t, d = q.shape
     hkv = k.shape[0]
     if d % 2 or q.stride(-1) != 1 or k.stride(-1) != 1 or cos.stride(-1) != 1 or sin.stride(-1) != 1:
@@ -84,6 +86,8 @@ def apply_rotary(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch
     fn = COMPILER.compiled(rope_qk, args, key, default_configs(t))
     if fn is None:
         return None
+    if memo is not None:
+        memo[0][memo[1]] = (fn, h, hkv, t, d)
     qo, ko = fn(*args)
     return qo.view(h, t, d), ko.view(hkv, t, d)
 
@@ -94,18 +98,33 @@ def _rotate_half(x: torch.Tensor) -> torch.Tensor:
     return torch.cat((-x2, x1), dim=-1)
 
 
+# Calls the kernel took, by their shapes, dtypes, device and ``unsqueeze_dim``: the compiled kernel and the views'
+# sizes, so that a repeated call (a decode step's) goes straight to the kernel.
+_MEMO: dict[tuple, tuple] = {}
+
+
 class RotaryPosEmb(nn.Module):
     """transformers' ``apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1)``: q [B, H, T, D],
     k [B, HKV, T, D], cos and sin [B, T, D]."""
 
     def forward(self, q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
                 unsqueeze_dim: int = 1):
+        fast = (q.shape, k.shape, cos.shape, sin.shape, q.dtype, k.dtype, cos.dtype, sin.dtype, q.is_mps,
+                unsqueeze_dim)
+        hit = _MEMO.get(fast)
+        if hit is not None and q.stride(-1) == 1 and k.stride(-1) == 1 and cos.stride(-1) == 1 \
+                and sin.stride(-1) == 1:
+            fn, h, hkv, t, d = hit
+            half = d // 2
+            qo, ko = fn(q[0].view(h, t, 2, half), k[0].view(hkv, t, 2, half), cos[0].view(t, 2, half),
+                        sin[0].view(t, 2, half))
+            return qo.view(1, h, t, d), ko.view(1, hkv, t, d)
         if (unsqueeze_dim == 1 and q.dim() == 4 and k.dim() == 4 and cos.dim() == 3 and q.shape[0] == 1
                 and k.shape[0] == 1 and cos.shape[0] == 1 and cos.shape == sin.shape
                 and cos.shape[-1] == q.shape[-1] == k.shape[-1] and cos.shape[1] == q.shape[2] == k.shape[2]
                 and q.dtype in DTYPES and k.dtype == q.dtype and cos.dtype == q.dtype and sin.dtype == q.dtype
                 and q.device.type == "mps"):
-            out = apply_rotary(q[0], k[0], cos[0], sin[0])
+            out = apply_rotary(q[0], k[0], cos[0], sin[0], memo=(_MEMO, fast))
             if out is not None:
                 return out[0].unsqueeze(0), out[1].unsqueeze(0)
         cos = cos.unsqueeze(unsqueeze_dim)

@@ -26,7 +26,7 @@ def _stock_forward():
 class MetalLinear(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         flat = x.reshape(-1, self.in_features)
-        out = affine_matmul(self, flat)
+        out = affine_matmul(self, flat, self.__dict__.setdefault("_helion_memo", {}))
         if out is None:
             return _stock_forward()(self, x)
         if self.bias is not None:
@@ -41,7 +41,8 @@ class GatedMLP(nn.Module):
         kind = _act.act_kind(self.act_fn)
         pair = None
         if hasattr(gp, "qbiases") and hasattr(up, "qbiases") and gp.bias is None and up.bias is None:
-            pair = affine_matmul_pair(gp, up, x.reshape(-1, gp.in_features))
+            pair = affine_matmul_pair(gp, up, x.reshape(-1, gp.in_features),
+                                      gp.__dict__.setdefault("_helion_pair_memo", {}))
         if pair is None:
             g, u = gp(x).reshape(-1, gp.out_features), up(x).reshape(-1, up.out_features)
         else:
@@ -49,5 +50,5 @@ class GatedMLP(nn.Module):
         if kind is None:
             h = self.act_fn(g) * u.to(g.dtype)
         else:
-            h = _act.act_mul(COMPILER, kind, g, u)
+            h = _act.act_mul(COMPILER, kind, g, u, self.__dict__.setdefault("_helion_act_memo", {}))
         return self.down_proj(h.view(*x.shape[:-1], -1).to(x.dtype))

@@ -83,3 +83,33 @@ def test_pair_matches_two_matmuls(load, m):
     y1, y2 = mod.split_matmul_pair(s1, s2, x.to(DEV), Q4_K)
     torch.testing.assert_close(y1.cpu(), x @ dequantized(b1, Q4_K).T, rtol=1e-4, atol=1e-3)
     torch.testing.assert_close(y2.cpu(), x @ dequantized(b2, Q4_K).T, rtol=1e-4, atol=1e-3)
+
+
+def test_memo_repeats_the_dispatch(load, monkeypatch):
+    """One call site's memo across calls that change the row count, the dtype, the contiguity and the
+    precision setting: each call computes what the full dispatch computes; the pair's memo also
+    remembers where no pair applies."""
+    mod = load("helion-gguf-linear")
+    n, k = 96, 1024
+    split = mod.split_kernels.repack(torch.from_numpy(random_blocks(Q4_K, n, k)).to(DEV), Q4_K)
+    split2 = mod.split_kernels.repack(torch.from_numpy(random_blocks(Q4_K, n, k, seed=1)).to(DEV), Q4_K)
+    memo, pair_memo = {}, {}
+    gen = torch.Generator().manual_seed(0)
+    calls = [(1, torch.float32, True), (1, torch.float32, False), (3, torch.float16, True), (1, torch.float32, True),
+             (40, torch.float32, True), (40, torch.float32, False), (3, torch.float32, False), (100, torch.float16, True)]
+    for i, (m, dtype, contiguous) in enumerate(calls + [(40, torch.float32, True), (100, torch.float16, False)]):
+        if i == len(calls):  # the last two calls: under the float32 precision setting
+            monkeypatch.setattr(mod.linear, "PRECISION", "float32")
+        x = torch.randn(m, k, generator=gen).to(DEV, dtype)
+        if not contiguous:
+            x = torch.randn(m, 2 * k, generator=gen).to(DEV, dtype)[:, ::2]
+        out = mod.split_matmul(split, x, Q4_K, memo)
+        torch.testing.assert_close(out, mod.split_matmul(split, x, Q4_K), rtol=0, atol=0)
+        pair = mod.linear.split_matmul_pair(split, split2, x, Q4_K, pair_memo)
+        full = mod.linear.split_matmul_pair(split, split2, x, Q4_K)
+        assert (pair is None) == (full is None)
+        if pair is not None:
+            torch.testing.assert_close(pair, full, rtol=0, atol=0)
+    assert pair_memo[(40, torch.float32, x.device, "llamacpp")] is False  # 17-64 rows: float16 singles
+    # (1, 3 x2 dtypes, 40, 100) under llamacpp, then (40, 100) under float32
+    assert len(memo) == 7 and {key[3] for key in memo} == {"llamacpp", "float32"}

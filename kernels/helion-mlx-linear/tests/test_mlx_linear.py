@@ -100,3 +100,23 @@ def test_pair_matches_two_matmuls(load, m):
     y1, y2 = mod.affine_matmul_pair(a, b, x)
     torch.testing.assert_close(y1.float(), mod.affine_matmul(a, x).float(), rtol=1e-2, atol=1e-2)
     torch.testing.assert_close(y2.float(), mod.affine_matmul(b, x).float(), rtol=1e-2, atol=1e-2)
+
+
+def test_memo_repeats_the_dispatch(load):
+    """One call site's memo across calls that change the row count, the dtype and the contiguity: each
+    computes what the full dispatch computes."""
+    mod = load("helion-mlx-linear")
+    a, b = metal_linear(512, 1024, 64, 1), metal_linear(512, 1024, 64, 2)
+    memo, pair_memo = {}, {}
+    for m, dtype, contiguous in [(1, torch.bfloat16, True), (1, torch.bfloat16, False), (3, torch.float16, True),
+                                 (8, torch.bfloat16, False), (1, torch.bfloat16, True), (100, torch.float16, False),
+                                 (8, torch.bfloat16, True)]:
+        x = torch.randn(m, 1024, device=DEV, dtype=dtype) if contiguous else \
+            torch.randn(m, 2048, device=DEV, dtype=dtype)[:, ::2]
+        torch.testing.assert_close(mod.affine_matmul(a, x, memo), mod.affine_matmul(a, x), rtol=0, atol=0)
+        pair = mod.affine_matmul_pair(a, b, x, pair_memo)
+        full = mod.affine_matmul_pair(a, b, x)
+        assert (pair is None) == (full is None)
+        if pair is not None:
+            torch.testing.assert_close(pair, full, rtol=0, atol=0)
+    assert len(memo) == 4  # (1, bf16), (3, f16), (8, bf16), (100, f16)

@@ -170,13 +170,22 @@ def _split_args(split: dict, x: torch.Tensor, ggml_type: int):
     return kernel, xf, ts, m, mb, rows
 
 
-def split_matmul(split: dict, x: torch.Tensor, ggml_type: int) -> torch.Tensor:
-    """x [M, K] @ W.T for W repacked into the split layout (``split_kernels.repack``)."""
+def split_matmul(split: dict, x: torch.Tensor, ggml_type: int, memo: dict | None = None) -> torch.Tensor:
+    """x [M, K] @ W.T for W repacked into the split layout (``split_kernels.repack``).  ``memo``
+    (the caller's, one per weight) keeps what a row count's dispatch found (the compiled kernel,
+    its arguments), so that a repeated call (a decode step's) goes straight to the kernel."""
+    m = x.shape[0]
+    if memo is not None and (hit := memo.get((m, x.dtype, x.device, PRECISION))) is not None:
+        fn, ts, want, rows = hit
+        out = fn(_pad_rows(x if x.dtype == want else x.to(want), rows), *ts)
+        return out[:m] if rows != m else out
     kernel, xf, ts, m, mb, rows = _split_args(split, x, ggml_type)
     n = ts[0].shape[0]
     key = f"{kernel.name}|{mb}|{n}|{xf.shape[1]}"
-    fn = COMPILER.compiled(kernel, (xf, *ts), key, split_configs(kernel, mb), memo=rows)
+    fn = COMPILER.compiled(kernel, (xf, *ts), key, lambda: split_configs(kernel, mb), memo=rows)
     out = fn(xf, *ts)
+    if memo is not None:
+        memo[(m, x.dtype, x.device, PRECISION)] = (fn, tuple(ts), xf.dtype, rows)
     return out[:m] if rows != m else out
 
 
@@ -218,16 +227,25 @@ def pair_config(kernel, config: dict | helion.Config) -> list[helion.Config]:
     return out
 
 
-def split_matmul_pair(s1: dict, s2: dict, x: torch.Tensor, ggml_type: int):
+def split_matmul_pair(s1: dict, s2: dict, x: torch.Tensor, ggml_type: int, memo: dict | None = None):
     """``(x @ W1.T, x @ W2.T)`` for two split-layout weights of one type, in one launch
     (``split_kernels.PAIRS``); None when the type has no pair kernel or the row count takes
-    another path (a prompt keeps each matmul's own tiles)."""
+    another path (a prompt keeps each matmul's own tiles).  ``memo``: as ``split_matmul``'s, one
+    per pair of weights."""
     kernels = sk.PAIRS.get(ggml_type)
     m = x.shape[0]
     if kernels is None or m > PAIR_MAX_ROWS:
         return None
+    if memo is not None and (hit := memo.get((m, x.dtype, x.device, PRECISION))) is not None:
+        if hit is False:
+            return None
+        fn, tail, want, rows = hit
+        y1, y2 = fn(_pad_rows(x if x.dtype == want else x.to(want), rows), *tail)
+        return (y1[:m], y2[:m]) if rows != m else (y1, y2)
     single, xf, ts1, m, mb, rows = _split_args(s1, x, ggml_type)
     if single.name.endswith("_mm_h") or single.name.endswith("_gemv"):
+        if memo is not None:
+            memo[(m, x.dtype, x.device, PRECISION)] = False
         return None
     kernel = kernels[0] if single.name.endswith("_gemvw") else kernels[1]
     names = sk.KERNELS[ggml_type][2]
@@ -240,8 +258,12 @@ def split_matmul_pair(s1: dict, s2: dict, x: torch.Tensor, ggml_type: int):
     args = (xf, *ts1, *ts2)
     fn = COMPILER.compiled(kernel, args, f"{kernel.name}|{rows}|{n1}|{n2}|{k}", candidates, tunable=False)
     if fn is None:
+        if memo is not None:
+            memo[(m, x.dtype, x.device, PRECISION)] = False
         return None
     y1, y2 = fn(*args)
+    if memo is not None:
+        memo[(m, x.dtype, x.device, PRECISION)] = (fn, args[1:], xf.dtype, rows)
     return (y1[:m], y2[:m]) if rows != m else (y1, y2)
 
 

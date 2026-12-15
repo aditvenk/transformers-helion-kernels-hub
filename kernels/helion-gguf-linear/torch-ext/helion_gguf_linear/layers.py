@@ -32,7 +32,7 @@ class GgufLinear(nn.Module):
             flat = flat.index_select(1, self.input_permutation)
         split = getattr(self, "helion_split", None)
         if split is not None:
-            out = split_matmul(split, flat, self.ggml_type)
+            out = split_matmul(split, flat, self.ggml_type, self.__dict__.setdefault("_helion_memo", {}))
         else:
             out = gguf_matmul(self.weight, flat, self.ggml_type, self.out_features)
         if out is None:
@@ -51,7 +51,8 @@ def _projection_pair(gp, up, x):
     if gp.input_permutation is not None or up.input_permutation is not None or gp.bias is not None \
             or up.bias is not None:
         return None
-    return split_matmul_pair(sg, su, x.reshape(-1, gp.in_features), gp.ggml_type)
+    return split_matmul_pair(sg, su, x.reshape(-1, gp.in_features), gp.ggml_type,
+                             gp.__dict__.setdefault("_helion_pair_memo", {}))
 
 
 class GatedMLP(nn.Module):
@@ -66,5 +67,5 @@ class GatedMLP(nn.Module):
         if kind is None:
             h = self.act_fn(g) * u.to(g.dtype)
         else:
-            h = _act.act_mul(COMPILER, kind, g, u)
+            h = _act.act_mul(COMPILER, kind, g, u, self.__dict__.setdefault("_helion_act_memo", {}))
         return self.down_proj(h.view(*x.shape[:-1], -1).to(x.dtype))

@@ -52,3 +52,15 @@ def test_other_shapes_take_torch_ops(load):
     rq, rk = eager(q2, k2, cos2, sin2)
     torch.testing.assert_close(qo, rq, rtol=0, atol=0)
     torch.testing.assert_close(ko, rk, rtol=0, atol=0)
+
+
+def test_memo_repeats_the_kernel(load):
+    """A repeated shape goes through the memo and computes what the first call computed."""
+    mod = load("helion-rope")
+    layer = mod.RotaryPosEmb()
+    q, k, cos, sin = rotary_inputs(8, 2, 1, 64, torch.float16)
+    first = layer.forward(q, k, cos, sin)
+    assert any(key[0] == q.shape for key in mod.layers._MEMO)
+    second = layer.forward(q, k, cos, sin)
+    for a, b in zip(first, second, strict=True):
+        torch.testing.assert_close(a, b, rtol=0, atol=0)

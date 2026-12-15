@@ -30,6 +30,8 @@ float16 products, accumulated in float32, as llama.cpp's attention does over a f
 
 from __future__ import annotations
 
+import bisect
+
 import math
 from pathlib import Path
 
@@ -347,11 +349,33 @@ def decode_plan(rows: int) -> tuple[int, dict]:
     return DECODE_CHUNK, {"block_sizes": [8, bm], "num_threads": [1, bm], "num_warps": bm, **DECODE_EXTRA}
 
 
+# One-token decode calls' dispatch, by what decides it: the shapes, dtypes, device, window and scale, the
+# cached-length bucket (which config), the key chunk, and the 0/1 specializations of the compiled kernels' sizes (one
+# key or more, one chunk or more: the merge kernel compiled for a single chunk reads only that chunk).  The compiled
+# partial and merge kernels and their scalar arguments.
+_DECODE_MEMO: dict[tuple, tuple] = {}
+
+
+def _decode_chunk(rows: int, s: int, d: int, g: int, dtype: torch.dtype) -> int:
+    """The key chunk a one-token call with ``rows`` query rows over ``s`` keys splits the keys into."""
+    return DECODE_CHUNK if rows <= DECODE_MAX_ROWS else split_plan(rows, s, d, g, dtype)[0]
+
+
 def gqa_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: float, window: int = 0) -> torch.Tensor:
     """q [H, T, D], k/v [HKV, S, D] (causal, the queries are the last T keys; ``window`` > 0 a
     sliding window) -> [T, H, D]."""
     h, t, d = q.shape
     hkv, s, _ = k.shape
+    fast = None
+    if t == 1 and h // hkv <= SPLIT_MAX_ROWS:
+        chunk = _decode_chunk(h // hkv, s, d, h // hkv, q.dtype)
+        fast = (h, d, hkv, q.dtype, k.dtype, v.dtype, q.device, window, scale, min(s, 2), chunk,
+                min(-(-s // chunk), 2), bisect.bisect_left(KV_BUCKETS, s))
+        if (hit := _DECODE_MEMO.get(fast)) is not None:
+            part, merge, chunk, g, sc, win = hit
+            qr = q.view(hkv, g, d)
+            acc, m, l = part(qr, k, v, chunk, g, sc, win)
+            return merge(acc, m, l, qr).view(1, h, d)
     g = h // hkv
     rows = t * g
     qr = q.view(hkv, g, d) if t == 1 else q.view(hkv, g, t, d).permute(0, 2, 1, 3).reshape(hkv, rows, d)
@@ -381,8 +405,11 @@ def gqa_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: floa
                          tune_args=tune_parts)
         acc, m, l = part(qr, k, v, chunk, g, sc, win)
         # the merge is tuned on the partial results of the synthetic keys' chunks
-        out = _compiled(merge[0], (acc, m, l, qr), merge[1], merge[2], hkv, s,
-                        tune_args=lambda: (*part(*tune_parts()), qr))(acc, m, l, qr)
+        merge_fn = _compiled(merge[0], (acc, m, l, qr), merge[1], merge[2], hkv, s,
+                             tune_args=lambda: (*part(*tune_parts()), qr))
+        out = merge_fn(acc, m, l, qr)
+        if fast is not None and part is not None and merge_fn is not None:
+            _DECODE_MEMO[fast] = (part, merge_fn, chunk, g, sc, win)
     else:
         key = f"attn_rows|d{d}|g{g}|{dt}"
         out = _compiled(attn_rows, (qr, k, v, g, sc, win), key + kv,

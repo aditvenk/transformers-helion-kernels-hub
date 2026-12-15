@@ -164,19 +164,29 @@ def _key(kernel, mb: int, n: int, k: int, dtype: torch.dtype) -> str:
     return f"{kernel.name}|{mb}|{n}|{k}"
 
 
-def affine_matmul(mod, x: torch.Tensor) -> torch.Tensor | None:
-    """``x [M, K] @ W.T`` for a MetalLinear ``mod``; None if no kernel covers it."""
+def affine_matmul(mod, x: torch.Tensor, memo: dict | None = None) -> torch.Tensor | None:
+    """``x [M, K] @ W.T`` for a MetalLinear ``mod``; None if no kernel covers it.  ``memo`` (the
+    caller's, one per weight) keeps what a row count's dispatch found (the compiled kernel, its
+    arguments), so that a repeated call (a decode step's) goes straight to the kernel."""
+    m = x.shape[0]
+    if memo is not None and (hit := memo.get((m, x.dtype, x.device, PRECISION))) is not None:
+        fn, tail, rows = hit
+        xf = x if rows == m else F.pad(x, (0, 0, 0, rows - m))
+        out = fn(xf.contiguous(), *tail)
+        return out[:m] if rows != m else out
     if not supports(mod):
         return None
     xf, m, mb, rows = _rows(x)
     n, k = mod.out_features, mod.in_features
     kernel = kernel_for(m, n, k, mod.group_size, xf.dtype)
     args = (xf, _words(mod), mod.scales, mod.qbiases)
-    fn = COMPILER.compiled(kernel, args, _key(kernel, mb, n, k, xf.dtype), _defaults(kernel, mb, n, k),
+    fn = COMPILER.compiled(kernel, args, _key(kernel, mb, n, k, xf.dtype), lambda: _defaults(kernel, mb, n, k),
                            memo=(rows, xf.dtype))
     if fn is None:
         return None
     out = fn(*args)
+    if memo is not None:
+        memo[(m, x.dtype, x.device, PRECISION)] = (fn, args[1:], rows)
     return out[:m] if rows != m else out
 
 
@@ -216,17 +226,30 @@ def pair_configs(kernel, config) -> list[helion.Config]:
     return out
 
 
-def affine_matmul_pair(m1, m2, x: torch.Tensor):
+def affine_matmul_pair(m1, m2, x: torch.Tensor, memo: dict | None = None):
     """``(x @ W1.T, x @ W2.T)`` for two MetalLinears of one format on one input, in one launch;
-    None where it does not apply (a prefill keeps each matmul's own tiles)."""
-    if not (supports(m1) and supports(m2)) or m1.group_size != m2.group_size or m1.in_features != m2.in_features:
-        return None
+    None where it does not apply (a prefill keeps each matmul's own tiles).  ``memo``: as
+    ``affine_matmul``'s, one per pair of weights."""
     if x.shape[0] > PAIR_MAX_ROWS:
+        return None
+    if memo is not None and (hit := memo.get((x.shape[0], x.dtype, x.device, PRECISION))) is not None:
+        if hit is False:
+            return None
+        fn, tail, rows = hit
+        m = x.shape[0]
+        xf = x if rows == m else F.pad(x, (0, 0, 0, rows - m))
+        y1, y2 = fn(xf.contiguous(), *tail)
+        return (y1[:m], y2[:m]) if rows != m else (y1, y2)
+    if not (supports(m1) and supports(m2)) or m1.group_size != m2.group_size or m1.in_features != m2.in_features:
+        if memo is not None:
+            memo[(x.shape[0], x.dtype, x.device, PRECISION)] = False
         return None
     xf, m, mb, rows = _rows(x)
     n1, n2, k = m1.out_features, m2.out_features, m1.in_features
     single = kernel_for(m, n1, k, m1.group_size, xf.dtype)
     if kernel_for(m, n2, k, m2.group_size, xf.dtype) is not single:
+        if memo is not None:
+            memo[(m, x.dtype, x.device, PRECISION)] = False
         return None  # MLX rounds one weight and not the other: two launches
     kernel = {ak.aff_gemvw: ak.aff_gemvw_pair, ak.aff_mm: ak.aff_mm_pair, ak.aff_mm_h: ak.aff_mm_h_pair}[single]
     wide = m1 if n1 >= n2 else m2
@@ -239,8 +262,12 @@ def affine_matmul_pair(m1, m2, x: torch.Tensor):
     fn = COMPILER.compiled(kernel, args, f"{kernel.name}|{rows}|{n1}|{n2}|{k}|{str(xf.dtype)[6:]}", candidates,
                            tunable=False)
     if fn is None:
+        if memo is not None:
+            memo[(m, x.dtype, x.device, PRECISION)] = False
         return None
     y1, y2 = fn(*args)
+    if memo is not None:
+        memo[(m, x.dtype, x.device, PRECISION)] = (fn, args[1:], rows)
     return (y1[:m], y2[:m]) if rows != m else (y1, y2)
 
 

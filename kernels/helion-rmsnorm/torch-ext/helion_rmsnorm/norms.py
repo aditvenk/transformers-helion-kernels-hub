@@ -78,18 +78,29 @@ def rms_norm_plain(x: torch.Tensor, eps: float) -> torch.Tensor:
     return out
 
 
-def norm(kernel, x: torch.Tensor, w: torch.Tensor | None, eps: float) -> torch.Tensor:
+def norm(kernel, x: torch.Tensor, w: torch.Tensor | None, eps: float, memo: dict | None = None) -> torch.Tensor:
+    """``memo`` (the caller's, one per norm) keeps each input shape's compiled kernel and its other
+    arguments, so that a repeated call (a decode step's) goes straight to the kernel."""
     shape = x.shape
     x2 = x.reshape(-1, shape[-1])
     if not x2.is_contiguous():
         x2 = x2.contiguous()
+    if memo is not None and (hit := memo.get((shape, x.dtype, x.device))) is not None:
+        fn, tail = hit
+        return fn(x2, *tail).view(shape)
     rows = 0 if x2.shape[0] == 0 else min(x2.shape[0], 2)
     wdt = "none" if w is None else str(w.dtype)[6:]
     key = f"{kernel.name}|rows{rows}|{shape[-1]}|{str(x.dtype).removeprefix('torch.')}|{wdt}"
     default = {"block_sizes": [1], "num_warps": 16 if shape[-1] >= 1024 else 2}
     args = (x2, float(eps)) if w is None else (x2, w, float(eps))
     fn = COMPILER.compiled(kernel, args, key, [default], memo=rows)
+    if memo is not None and fn is not None:
+        memo[(shape, x.dtype, x.device)] = (fn, args[1:])
     return fn(*args).view(shape)
+
+
+def _memo(module) -> dict:
+    return module.__dict__.setdefault("_helion_memo", {})
 
 
 def _eps(module) -> float:
@@ -99,17 +110,17 @@ def _eps(module) -> float:
 
 class RMSNorm(nn.Module):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return norm(rms_norm, hidden_states, self.weight, _eps(self))
+        return norm(rms_norm, hidden_states, self.weight, _eps(self), _memo(self))
 
 
 class RMSNormFloatWeight(nn.Module):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         weight = getattr(self, "weight", None)
         if weight is None:
-            return norm(rms_norm_plain, hidden_states, None, _eps(self))
-        return norm(rms_norm_f32w, hidden_states, weight, _eps(self))
+            return norm(rms_norm_plain, hidden_states, None, _eps(self), _memo(self))
+        return norm(rms_norm_f32w, hidden_states, weight, _eps(self), _memo(self))
 
 
 class RMSNormZeroCentered(nn.Module):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return norm(rms_norm_zc, hidden_states, self.weight, _eps(self))
+        return norm(rms_norm_zc, hidden_states, self.weight, _eps(self), _memo(self))

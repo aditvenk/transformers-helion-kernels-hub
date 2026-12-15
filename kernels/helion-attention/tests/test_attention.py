@@ -138,6 +138,7 @@ def test_buckets_tune_at_their_top_length(load, monkeypatch):
     monkeypatch.setenv("HELION_HUB_AUTOTUNE_EFFORT", "quick")
     monkeypatch.setattr(att.TABLES, "get", lambda key: None)
     monkeypatch.setattr(att.COMPILER, "_compiled", {})
+    monkeypatch.setattr(att, "_DECODE_MEMO", {})
     assert [att.tune_length(s) for s in (1, 300, 4097, 20000)] == [256, 1024, 16384, 20000]
     torch.manual_seed(0)
     h, hkv, d, s = 32, 8, 128, 300
@@ -162,3 +163,31 @@ def test_buckets_tune_at_their_top_length(load, monkeypatch):
         assert any(k_name == name and shapes[1] == (hkv, n, d) for k_name, shapes in seen), seen
     assert seeded and all(seeded)
 
+
+
+def test_decode_memo(load):
+    """One call site's one-token calls in the order a cache grows, and again after a dtype change: each call
+    through the memo computes what the full dispatch computes, as the length crosses one key, one key chunk (the
+    merge kernel compiled for one chunk reads only that one), the split path's chunk change at 2048 keys, and the
+    cached-length buckets.  Grouped-query attention with 4 query rows per key/value head (attn_decode) and with 6
+    (attn_split)."""
+    att = _attention_module(load)
+    torch.manual_seed(0)
+    d = 64
+    scale = 1.0 / math.sqrt(d)
+    lengths = [1, 2, 64, 65, 129, 256, 257, 1000, 1025, 2048, 2049, 3000]
+    for h, hkv in ((8, 2), (12, 2)):
+        for dtype in (torch.float32, torch.float16):
+            for s in lengths:
+                q = torch.randn(h, 1, d, device=DEV, dtype=dtype)
+                k = torch.randn(hkv, s, d, device=DEV, dtype=dtype)
+                v = torch.randn(hkv, s, d, device=DEV, dtype=dtype)
+                out = att.gqa_attention(q, k, v, scale)
+                tol = 2e-4 if dtype == torch.float32 else 2e-3
+                torch.testing.assert_close(out.float(), reference(q.float(), k.float(), v.float(), scale, 0),
+                                           rtol=tol, atol=tol, msg=lambda m: f"h {h} {dtype} s {s}: {m}")
+    keys = {key for key in att._DECODE_MEMO if key[:3] in ((8, d, 2), (12, d, 2))}
+    # one key / more; one chunk / more; the split path's 64- and 256-key chunks within the 4096 bucket
+    assert {(key[0], key[3], key[-4], key[-3], key[-2]) for key in keys} >= {
+        (8, torch.float32, 2, 64, 1), (8, torch.float32, 2, 64, 2), (12, torch.float16, 2, 64, 2),
+        (12, torch.float16, 2, 256, 2)}
