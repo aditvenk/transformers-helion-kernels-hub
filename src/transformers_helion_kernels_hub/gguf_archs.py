@@ -14,6 +14,11 @@ A model whose LM head is tied to its token embedding (Gemma 3) gets the embeddin
 (an embedding is not a linear), and transformers ties the packed LM head to that dense weight;
 ``pack_tied_lm_head`` gives the LM head the file's blocks instead, as llama.cpp keeps it.
 
+A GGUF file of a model with scaled RoPE frequencies (Llama 3.1's llama3 scaling) stores the
+scaling as per-frequency divisors, the ``rope_freqs.weight`` tensor, and no scaling parameters;
+transformers loads such a file with plain RoPE and drops the tensor.  ``apply_rope_freqs``
+divides the model's RoPE frequencies by it, as llama.cpp does.
+
 The mapping mirrors transformers' legacy (dequantizing) loader for these architectures
 (``LlamaTensorProcessor``, ``Gemma2TensorProcessor``), so the loaded model computes the same
 function, with its linears packed.
@@ -145,3 +150,29 @@ def pack_tied_lm_head(model, gguf_path: str) -> bool:
     if hasattr(model.config, "get_text_config"):
         model.config.get_text_config().tie_word_embeddings = False
     return True
+
+
+def apply_rope_freqs(model, gguf_path: str) -> bool:
+    """Divide the inverse frequencies of the model's rotary embeddings by the GGUF file's
+    ``rope_freqs.weight`` (the per-frequency factors llama.cpp divides its RoPE angles by: Llama
+    3.1's llama3 scaling), when the file has it.  Returns whether it did."""
+    import numpy as np
+    from gguf import GGUFReader
+
+    tensor = next((t for t in GGUFReader(gguf_path).tensors if t.name == "rope_freqs.weight"), None)
+    if tensor is None:
+        return False
+    factors = torch.from_numpy(np.array(tensor.data, dtype=np.float32)).reshape(-1)
+    rotary = [m for m in model.modules() if isinstance(getattr(m, "inv_freq", None), torch.Tensor)]
+    if not rotary:
+        raise ValueError(f"{gguf_path} has rope_freqs.weight but the model has no rotary embedding")
+    for m in rotary:
+        if m.inv_freq.shape != factors.shape:
+            raise ValueError(f"rope_freqs.weight {tuple(factors.shape)} does not match inv_freq "
+                             f"{tuple(m.inv_freq.shape)} of {type(m).__name__}")
+        scaled = m.inv_freq / factors.to(m.inv_freq.device, m.inv_freq.dtype)
+        m.inv_freq = scaled
+        if isinstance(getattr(m, "original_inv_freq", None), torch.Tensor):
+            m.original_inv_freq = scaled.clone()
+    return True
+

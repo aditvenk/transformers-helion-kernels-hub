@@ -6,6 +6,7 @@ layer family, loaded by the [`kernels`](https://github.com/huggingface/kernels) 
 mapping, plus `helionize(model)`, which swaps them into a model in one call.
 
 ```python
+from huggingface_hub import hf_hub_download
 from transformers import AutoModelForCausalLM
 from transformers_helion_kernels_hub import gguf_archs, helionize
 
@@ -13,6 +14,9 @@ gguf_archs.register()   # keep Llama / Gemma 3 GGUF weights packed (transformers
 model = AutoModelForCausalLM.from_pretrained("bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
                                              gguf_file="Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
                                              device_map="mps")
+path = hf_hub_download("bartowski/Meta-Llama-3.1-8B-Instruct-GGUF", "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf")
+gguf_archs.apply_rope_freqs(model, path)   # Llama 3.1's RoPE scaling, which transformers drops
+gguf_archs.pack_tied_lm_head(model, path)  # a tied LM head (Gemma 3) packed, as llama.cpp keeps it
 helionize(model)        # quantized linears, gated MLP, RMSNorm, attention -> Helion
 ```
 

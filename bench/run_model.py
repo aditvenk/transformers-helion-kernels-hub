@@ -64,7 +64,9 @@ def load(name: str, mode: str):
         if mode != "dense":
             from huggingface_hub import hf_hub_download
 
-            gguf_archs.pack_tied_lm_head(model, hf_hub_download(spec["repo"], spec["file"]))
+            path = hf_hub_download(spec["repo"], spec["file"])
+            gguf_archs.pack_tied_lm_head(model, path)
+            gguf_archs.apply_rope_freqs(model, path)
     else:
         from transformers_helion_kernels_hub.mlx_checkpoint import load_mlx
 
