@@ -183,3 +183,9 @@ def test_autotune_seeds_are_normalized(load, monkeypatch):
     assert rt.autotune(sk.q4s_mm_h, args, "quick", seeds=[seed])["num_warps"] == 4
     assert [dict(s.config) for s in seen] == [dict(norm.config)]
     assert sk.q4s_mm_h.settings.autotune_seed_configs == before
+    # A seed the spec refuses is passed as given, and the hub's log says so.
+    logged = []
+    monkeypatch.setattr(rt, "_log", logged.append)
+    refused = helion.Config(block_sizes=[128, 32])
+    assert rt._normalized(sk.q4s_mm_h.bind(args), refused, "q4s_mm_h") is refused
+    assert len(logged) == 1 and "q4s_mm_h" in logged[0] and "passed as given" in logged[0]
