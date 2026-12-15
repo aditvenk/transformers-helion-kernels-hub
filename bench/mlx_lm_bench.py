@@ -4,7 +4,8 @@
 
 Measures what run_model.py measures: decode (greedy steps, synced per token, after a short
 prompt), a verify sweep (one forward of T tokens over a 1024-token cache, T = 1, 2, 4, 8, 16; T = 1, 4
-over a ``--deep``-token cache) and prefill (512 and 2048 tokens).  Writes ``results/<name>__mlxlm.json``.
+over a ``--deep``-token cache) and prefill (512 and 2048 tokens, through mlx-lm's own prompt loop:
+the last position's logits only, as run_model.py's prefill and llama-bench's ``pp`` compute).  Writes ``results/<name>__mlxlm.json``.
 """
 
 from __future__ import annotations
@@ -78,8 +79,17 @@ def main() -> None:
         res["verify_deep"] = dict(prompt=args.deep, rows=verify(args.deep, (1, 4)))
     for n in (512, 2048):
         def run():
+            # mlx-lm's own prompt loop (generate_step): chunks of up to 2048 tokens that only fill the
+            # cache, then the last token, whose logits alone are computed (model(ids)[:, -1] would
+            # evaluate the LM head over every prompt position)
             c = make_prompt_cache(model)
-            mx.eval(model(ids[None, :n], cache=c)[:, -1])
+            done = 0
+            while done < n - 1:
+                step = min(2048, n - 1 - done)
+                model(ids[None, done:done + step], cache=c)
+                mx.eval([e.state for e in c])
+                done += step
+            mx.eval(model(ids[None, n - 1:n], cache=c)[:, -1])
         s = timed(run, reps=2)
         res["prefill"].append(dict(tokens=n, seconds=s, tokens_per_s=n / s))
         print(f"[mlx-lm] prefill {n:5d}: {n / s:7.1f} tok/s", flush=True)
