@@ -720,3 +720,65 @@ def q4k_mm_widen(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
             acc = torch.addmm(acc, x[tile_m, tile_k].to(F32), deq.T)
         out[tile_m, tile_n] = acc
     return out
+
+
+# ------------------------------------------------------------------- rows of a matrix (embedding)
+# An embedding's lookup dequantizes the rows of its token ids, each weight on its own: Q4_K as
+# llama.cpp's dequantize_row_q4_K (d * scale * code - dmin * min), Q6_K as dequantize_row_q6_K
+# (d * scale * (code - 32)), in float32.
+
+
+@helion.kernel(backend="metal", static_shapes=False)
+def q4k_rows(w: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
+    """Rows ``idx`` (int64 [T]) of a Q4_K matrix (int32 words [N, K / 256 * 36]): float32 [T, K].
+    Weight p of a super-block: code nibble (p % 64) // 32 of code byte 32 (p // 64) + p % 32,
+    sub-block 2 (p // 64) + (p % 64) // 32."""
+    t = idx.size(0)
+    k = hl.specialize(w.size(1)) // 36 * QK_K
+    out = torch.empty([t, k], dtype=F32, device=w.device)
+    for tile_t, tile_j in hl.tile([t, k]):
+        r = idx[tile_t]
+        j = tile_j.index
+        base = (j // QK_K) * 36
+        p = j % QK_K
+        c = p // 64
+        hi = (p % 64) // 32
+        byte = 32 * c + p % 32
+        sub = 2 * c + hi
+        code = (w[r, base + 4 + byte // 4] >> (8 * (byte % 4) + 4 * hi)[None, :]) & 15
+        sh = (8 * (sub % 4))[None, :]
+        a = (w[r, base + 1] >> sh) & 0xFF
+        b = (w[r, base + 2] >> sh) & 0xFF
+        e = (w[r, base + 3] >> sh) & 0xFF
+        low = (sub < 4)[None, :]
+        sc = torch.where(low, a & 63, (e & 15) | ((a >> 6) << 4))
+        mn = torch.where(low, b & 63, (e >> 4) | ((b >> 6) << 4))
+        dw = w[r, base]
+        out[tile_t, tile_j] = _f16(dw) * sc.to(F32) * code.to(F32) - _f16(dw >> 16) * mn.to(F32)
+    return out
+
+
+@helion.kernel(backend="metal", static_shapes=False)
+def q6k_rows(w: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
+    """Rows ``idx`` (int64 [T]) of a Q6_K matrix (int16 words [N, K / 256 * 105]): float32 [T, K].
+    Weight 128 h + 32 g + l of a super-block (the layout above ``q6k_gemv``)."""
+    t = idx.size(0)
+    k = hl.specialize(w.size(1)) // 105 * QK_K
+    out = torch.empty([t, k], dtype=F32, device=w.device)
+    for tile_t, tile_j in hl.tile([t, k]):
+        r = idx[tile_t]
+        j = tile_j.index
+        base = (j // QK_K) * 105
+        p = j % QK_K
+        h = p // 128
+        g = (p % 128) // 32
+        el = p % 32
+        qb = 64 * h + 32 * (g % 2) + el
+        lo = (w[r, base + qb // 2].to(torch.int32) >> (8 * (qb % 2) + 4 * (g // 2))[None, :]) & 15
+        hb = w[r, base + 64 + 16 * h + el // 2].to(torch.int32) >> (8 * (el % 2) + 2 * g)[None, :]
+        code = lo | ((hb & 3) << 4)
+        sw = w[r, base + 96 + 4 * h + g].to(torch.int32) >> (8 * (el // 16))[None, :]
+        scale = (sw & 0xFF).to(torch.int8).to(F32)
+        d = _f16(w[r, base + 104].to(torch.int32))
+        out[tile_t, tile_j] = d * scale * (code - 32).to(F32)
+    return out

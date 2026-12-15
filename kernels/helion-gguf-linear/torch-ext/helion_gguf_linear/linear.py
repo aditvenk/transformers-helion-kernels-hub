@@ -217,6 +217,26 @@ def dense_matmul(mod, x: torch.Tensor, memo: dict | None = None) -> torch.Tensor
     return out[:m] if rows != m else out
 
 
+ROWS = {gk.Q4_K: (gk.q4k_rows, torch.int32), gk.Q6_K: (gk.q6k_rows, torch.int16)}
+ROWS_CONFIG = helion.Config(block_sizes=[1, 256], num_warps=8)
+
+
+def gguf_rows(blocks: torch.Tensor, indices: torch.Tensor, ggml_type: int) -> torch.Tensor | None:
+    """Rows ``indices`` of GGUF blocks [N, bytes per row] (uint8, MPS) of ``ggml_type``,
+    dequantized as llama.cpp does: float32 [len(indices), K]; ``None`` for a type without a rows
+    kernel or a call outside the kernel's domain (CPU, other index shapes, an unaligned row)."""
+    entry = ROWS.get(ggml_type)
+    if entry is None or blocks.device.type != "mps" or indices.dim() != 1 or not blocks.is_contiguous():
+        return None
+    kernel, word = entry
+    if blocks.size(1) % word.itemsize:
+        return None
+    w = blocks.view(word)
+    idx = indices.to(torch.int64)
+    fn = COMPILER.compiled(kernel, (w, idx), f"{kernel.name}|{w.size(1)}", [ROWS_CONFIG], tunable=False)
+    return fn(w, idx) if fn else None
+
+
 def pair_config(kernel, config: dict | helion.Config) -> list[helion.Config]:
     """Configs for a two-root kernel (``split_kernels.PAIRS``) from one root's config, most
     faithful first: each root takes the config's tiles.  A word-lane kernel declares its two

@@ -32,8 +32,9 @@ transformers keeps the weights packed only when it can load ggml's GGUF kernel f
 transformers ``TorchGgufKernel``: the same interface in PyTorch ops (transformers' own unpacking),
 reporting the quant types the published Metal builds do, so the same tensors stay packed.
 Helion's layers compute the packed linears; the stand-in only serves what the stock kernel would
-outside them: unpacking at load, the packed embedding's rows, and quant types without a Helion
-kernel.
+outside them: unpacking at load, the packed embedding's rows (on MPS, Helion's row kernels for
+Q4_K and Q6_K: one launch per lookup where transformers' unpacking takes dozens of ops), and quant
+types without a Helion kernel.
 """
 
 from __future__ import annotations
@@ -103,6 +104,7 @@ class TorchGgufKernel:
         from transformers.integrations.gguf import dequant
 
         self._dequant = dequant.dequantize
+        self._rows = None
         self.gemv_types = METAL_GEMV_TYPES & frozenset(dequant.GGML_BLOCK)
 
     def supports(self, ggml_type: int) -> bool:
@@ -112,6 +114,13 @@ class TorchGgufKernel:
         return self._dequant(blocks, ggml_type, dtype).reshape(rows, cols)
 
     def get_rows(self, blocks: torch.Tensor, indices: torch.Tensor, ggml_type: int, cols: int, dtype: torch.dtype):
+        if self._rows is None:
+            from . import load_kernel
+
+            self._rows = load_kernel("helion-gguf-linear").gguf_rows
+        rows = self._rows(blocks, indices, ggml_type)
+        if rows is not None:
+            return rows.to(dtype)
         return self._dequant(blocks.index_select(0, indices), ggml_type, dtype).reshape(-1, cols)
 
     def mul_mat_vec(self, blocks: torch.Tensor, x: torch.Tensor, ggml_type: int, out_features: int):

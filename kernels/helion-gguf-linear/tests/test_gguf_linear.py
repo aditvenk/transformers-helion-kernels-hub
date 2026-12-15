@@ -137,3 +137,20 @@ def test_dense_q8_0_projection(load, m):
     else:
         assert_matmul_close(out, x.cpu(), w)
     torch.testing.assert_close(mod.linear.dense_matmul(lin, x, memo), out, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("ggml_type", [Q4_K, Q6_K])
+def test_rows_match_dequantized(load, ggml_type):
+    """An embedding's rows from GGUF blocks: each lookup (one token, a few with a repeat, a
+    prefill's worth) equals gguf-py's dequantization of those rows, exactly."""
+    mod = load("helion-gguf-linear")
+    n, k = 300, 1024
+    blocks = random_blocks(ggml_type, n, k, seed=3)
+    dense = dequantized(blocks, ggml_type)
+    dev = torch.from_numpy(blocks).to(DEV)
+    gen = torch.Generator().manual_seed(1)
+    for ids in ([7], [0, 299, 7, 7], torch.randint(0, n, (517,), generator=gen).tolist()):
+        idx = torch.tensor(ids, device=DEV)
+        out = mod.gguf_rows(dev, idx, ggml_type)
+        torch.testing.assert_close(out.cpu(), dense[ids], rtol=1e-6, atol=1e-6)
+    assert mod.gguf_rows(dev.cpu(), torch.tensor([1]), ggml_type) is None  # CPU: transformers' path
