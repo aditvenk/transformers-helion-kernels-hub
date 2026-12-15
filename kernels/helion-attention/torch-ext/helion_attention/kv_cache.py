@@ -116,6 +116,16 @@ def _view_start(t: torch.Tensor | None, buf: torch.Tensor | None) -> int | None:
     return offset // buf.stride(-2)
 
 
+def _write(k: torch.Tensor, v: torch.Tensor, kb: torch.Tensor, vb: torch.Tensor) -> None:
+    """New keys and values into the buffers' views: one launch of helion-attention's ``kv_write`` where it applies
+    (its copies and casts; MPS runs each ``copy_`` as a kernel of its own), else two copies."""
+    from .attention import write_kv
+
+    if not write_kv(k, v, kb, vb):
+        kb.copy_(k)
+        vb.copy_(v)
+
+
 def _init_storage(layer, key_states: torch.Tensor) -> None:
     """Fix ``layer``'s storage dtype at its (lazy) initialization."""
     layer.store_dtype = _storage_dtype(key_states.dtype)
@@ -166,8 +176,7 @@ class InPlaceLayer(cu.DynamicLayer):
             self.lazy_initialization(key_states, value_states)
         held = self._room(key_states, value_states, key_states.shape[-2])
         end = held + key_states.shape[-2]
-        self._kbuf[:, :, held:end].copy_(key_states)
-        self._vbuf[:, :, held:end].copy_(value_states)
+        _write(key_states, value_states, self._kbuf[:, :, held:end], self._vbuf[:, :, held:end])
         self.keys = self._kbuf[:, :, :end]
         self.values = self._vbuf[:, :, :end]
         return self.keys, self.values
@@ -220,8 +229,7 @@ class InPlaceSlidingWindowLayer(cu.DynamicSlidingWindowLayer):
             self._kbuf, self._vbuf = nk, nv
             start = 0
         end = start + held + t
-        self._kbuf[:, :, start + held:end].copy_(key_states)
-        self._vbuf[:, :, start + held:end].copy_(value_states)
+        _write(key_states, value_states, self._kbuf[:, :, start + held:end], self._vbuf[:, :, start + held:end])
         full_k, full_v = self._kbuf[:, :, start:end], self._vbuf[:, :, start:end]
         keep = max(start, end - (self.sliding_window - 1))
         self.keys = self._kbuf[:, :, keep:end]

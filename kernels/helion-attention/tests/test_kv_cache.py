@@ -141,3 +141,25 @@ def test_default_dtype(kv, monkeypatch):
     monkeypatch.setenv("HELION_HUB_KV_CACHE_DTYPE", "int8")
     with pytest.raises(ValueError):
         kv.default_dtype()
+
+
+@pytest.mark.parametrize("dtypes", [(torch.float32, torch.float16), (torch.float16, torch.float16),
+                                    (torch.float32, torch.float32)])
+def test_write_kv_is_both_copies(load, dtypes):
+    """``write_kv`` writes keys and values into buffer views as ``copy_`` does (casting to the buffer's dtype), for
+    values in transformers' layout (a transposed view) as well."""
+    import importlib
+
+    att = importlib.import_module(load("helion-attention").__name__ + ".attention")
+    src, dst = dtypes
+    torch.manual_seed(0)
+    h, t, d, cap, held = 4, 3, 64, 32, 5
+    k = torch.randn(1, h, t, d, device=DEV, dtype=src)
+    v = torch.randn(1, t, h, d, device=DEV, dtype=src).transpose(1, 2)
+    kb, vb = (torch.zeros(1, h, cap, d, device=DEV, dtype=dst) for _ in range(2))
+    assert att.write_kv(k, v, kb[:, :, held:held + t], vb[:, :, held:held + t])
+    rk, rv = (torch.zeros(1, h, cap, d, device=DEV, dtype=dst) for _ in range(2))
+    rk[:, :, held:held + t].copy_(k)
+    rv[:, :, held:held + t].copy_(v)
+    torch.testing.assert_close(kb, rk, rtol=0, atol=0)
+    torch.testing.assert_close(vb, rv, rtol=0, atol=0)

@@ -420,6 +420,42 @@ def gqa_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: floa
     return out.view(hkv, t, g, d).permute(1, 0, 2, 3).reshape(t, h, d)
 
 
+@helion.kernel(backend="metal", static_shapes=False)
+def kv_write(k: torch.Tensor, v: torch.Tensor, kb: torch.Tensor, vb: torch.Tensor) -> None:
+    """New keys and values k, v [HKV, T, D] into kb, vb [HKV, T, D] (views of a cache's buffers), each in its
+    destination's dtype: the two copies (and casts) of a cache update in one launch."""
+    h, t, d = k.size()
+    d = hl.specialize(d)
+    for tile_h, tile_t in hl.tile([h, t]):
+        kb[tile_h, tile_t, :] = k[tile_h, tile_t, :].to(kb.dtype)
+        vb[tile_h, tile_t, :] = v[tile_h, tile_t, :].to(vb.dtype)
+
+
+# kv_write's compiled kernel by the shapes' specialization and the dtypes
+_WRITE_MEMO: dict[tuple, object] = {}
+
+
+def write_kv(k: torch.Tensor, v: torch.Tensor, kb: torch.Tensor, vb: torch.Tensor) -> bool:
+    """``kb.copy_(k); vb.copy_(v)`` for [1, HKV, T, D] tensors in one ``kv_write`` launch (the last dim contiguous
+    in all four); False where it does not apply (the caller copies)."""
+    if k.dim() != 4 or k.shape[0] != 1 or k.shape != v.shape or kb.shape != k.shape or vb.shape != v.shape \
+            or not k.is_mps or k.stride(-1) != 1 or v.stride(-1) != 1 or kb.stride(-1) != 1 or vb.stride(-1) != 1:
+        return False
+    args = (k[0], v[0], kb[0], vb[0])
+    fast = (_spec(args[0]), k.dtype, v.dtype, kb.dtype, vb.dtype)
+    fn = _WRITE_MEMO.get(fast)
+    if fn is None:
+        d = k.shape[-1]
+        key = f"kv_write|d{d}|{str(k.dtype)[6:]}|{str(kb.dtype)[6:]}|{str(v.dtype)[6:]}|{str(vb.dtype)[6:]}"
+        fn = COMPILER.compiled(kv_write, args, key, [{"block_sizes": [1, 1], "num_warps": max(1, d // 32)}],
+                               memo=fast, tunable=False)
+        if fn is None:
+            return False
+        _WRITE_MEMO[fast] = fn
+    fn(*args)
+    return True
+
+
 def helion_attention_forward(module, query, key, value, attention_mask, scaling=None, dropout=0.0,
                              sliding_window=None, softcap=None, **kwargs):
     """transformers' attention-interface signature: query [B, H, T, D], key/value [B, HKV, S, D]
