@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import math
 
 import pytest
@@ -80,3 +81,40 @@ def test_float16_cache_beside_float32_queries(load, h, hkv, d, t, tol, window):
     out = mod.gqa_attention(q, k, v, scale, window)
     assert out.dtype == torch.float32
     torch.testing.assert_close(out, reference(q, k, v, scale, window), rtol=tol, atol=tol)
+
+
+def _attention_module(load):
+    return importlib.import_module(load("helion-attention").__name__ + ".attention")
+
+
+def test_kv_buckets(load):
+    att = _attention_module(load)
+    got = [att.kv_bucket(s) for s in (1, 256, 257, 1024, 4096, 4097, 16384, 16385)]
+    assert got == ["|s256", "|s256", "|s1024", "|s1024", "|s4096", "|s16384", "|s16384", "|slarge"]
+
+
+def test_config_keys_name_the_bucket(load, monkeypatch):
+    # An entry without a bucket (a table from before buckets) serves every bucket and tunes nothing; a key
+    # without any entry is compiled under its bucket's key, so that bucket tunes at its first use.
+    att = _attention_module(load)
+    tables = {"k|old": {"block_sizes": [1]}}
+    calls = []
+
+    def compiled(kernel, args, key, defaults, *, memo=None, tunable=True, **kw):
+        calls.append((key, list(defaults), tunable))
+        return lambda *a: None
+
+    monkeypatch.setattr(att.TABLES, "get", tables.get)
+    monkeypatch.setattr(att.COMPILER, "compiled", compiled)
+    att._run(None, (), "k|old", {"d": 1}, 8, 300)
+    assert calls[-1] == ("k|old|s1024", [{"block_sizes": [1]}, {"d": 1}], False)
+    tables["k|old|s1024"] = {"block_sizes": [2]}
+    att._run(None, (), "k|old", {"d": 1}, 8, 300)
+    assert calls[-1] == ("k|old|s1024", [{"d": 1}], True)
+    att._run(None, (), "k|new", {"d": 1}, 8, 5000)
+    assert calls[-1] == ("k|new|s16384", [{"d": 1}], True)
+    # The float16-cache key falls back to the queries' dtype key, its bucket first.
+    tables["k|q|s16384"] = {"block_sizes": [3]}
+    att._run(None, (), "k|q|kvfloat16", {"d": 1}, 8, 5000, fallback="k|q")
+    assert calls[-1] == ("k|q|kvfloat16|s16384", [{"block_sizes": [3]}, {"d": 1}], True)
+

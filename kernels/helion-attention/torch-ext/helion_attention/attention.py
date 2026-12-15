@@ -267,13 +267,32 @@ def _spec(a) -> tuple:
     return a if isinstance(a, int) else type(a).__name__
 
 
-def _run(kernel, args, key, default, hkv, fallback=None):
-    """``fallback``: a table key whose config to try before ``default`` when ``key`` has none (the same shape
-    with keys and values in the queries' dtype, for a float16 cache)."""
+# Upper bounds of the cached-length buckets a config key names. The best tiles and splits over 300
+# keys are not those over 4000, and a config tuned over the first decode token served every context,
+# so each bucket keeps a config of its own, tuned at its first use.
+KV_BUCKETS = (256, 1024, 4096, 16384)
+
+
+def kv_bucket(s: int) -> str:
+    """The key suffix of ``s`` keys (cached and new): ``|s256``, ``|s1024``, ``|s4096``, ``|s16384`` or
+    ``|slarge``."""
+    return "|s" + next((str(b) for b in KV_BUCKETS if s <= b), "large")
+
+
+def _run(kernel, args, key, default, hkv, s, fallback=None):
+    """``key`` is the shape's key without its cached-length bucket; ``s`` keys pick the bucket.  A table entry
+    for the bucket comes first; an entry without a bucket (tables written before buckets existed) serves every
+    bucket, as a stored config (nothing is tuned for it); ``fallback``: a table key whose config to try before
+    ``default`` when neither exists (the same shape with keys and values in the queries' dtype, for a float16
+    cache)."""
     # the kernels specialize on the key/value heads, which neither the key nor _spec records
     memo = (hkv, *(_spec(a) for a in args))
-    stored = TABLES.get(fallback) if fallback else None
-    fn = COMPILER.compiled(kernel, args, key, [stored, default] if stored else [default], memo=memo)
+    bucketed = key + kv_bucket(s)
+    if TABLES.get(bucketed) is None and TABLES.get(key) is not None:
+        fn = COMPILER.compiled(kernel, args, bucketed, [TABLES.get(key), default], memo=memo, tunable=False)
+        return fn(*args)
+    stored = (TABLES.get(fallback + kv_bucket(s)) or TABLES.get(fallback)) if fallback else None
+    fn = COMPILER.compiled(kernel, args, bucketed, [stored, default] if stored else [default], memo=memo)
     return fn(*args)
 
 
@@ -327,18 +346,20 @@ def gqa_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: floa
     if rows <= DECODE_MAX_ROWS:
         chunk, cfg = decode_plan(rows)
         tag = f"rows{rows}|d{d}|g{g}|c{chunk}|{dt}"  # rows exactly: attn_decode specializes on them
-        acc, m, l = _run(attn_decode, (qr, k, v, chunk, g, sc, win), f"attn_decode|{tag}{kv}", cfg, hkv)
-        out = _run(attn_merge, (acc, m, l, qr), f"attn_merge|d{d}|{dt}", MERGE_CONFIG, hkv)
+        acc, m, l = _run(attn_decode, (qr, k, v, chunk, g, sc, win), f"attn_decode|{tag}{kv}", cfg, hkv, s)
+        out = _run(attn_merge, (acc, m, l, qr), f"attn_merge|d{d}|{dt}", MERGE_CONFIG, hkv, s)
     elif rows <= SPLIT_MAX_ROWS:
         chunk, cfg = split_plan(rows, s, d, g, q.dtype)
         tag = f"rows{cfg['block_sizes'][1]}|d{d}|g{g}|c{chunk}|{dt}"
-        acc, m, l = _run(attn_split, (qr, k, v, chunk, g, sc, win), f"attn_split|{tag}{kv}", cfg, hkv,
+        acc, m, l = _run(attn_split, (qr, k, v, chunk, g, sc, win), f"attn_split|{tag}{kv}", cfg, hkv, s,
                          fallback=f"attn_split|{tag}" if kv else None)
-        out = _run(attn_combine, (acc, m, l, qr), f"attn_combine|{tag}", {"block_sizes": [1, 1], "num_warps": 4}, hkv)
+        out = _run(attn_combine, (acc, m, l, qr), f"attn_combine|{tag}", {"block_sizes": [1, 1], "num_warps": 4},
+                   hkv, s)
     else:
         key = f"attn_rows|d{d}|g{g}|{dt}"
         out = _run(attn_rows, (qr, k, v, g, sc, win), key + kv,
-                   {"block_sizes": [1, 16, 64], "num_warps": 8, "metal_matmul": "mpp"}, hkv, fallback=key if kv else None)
+                   {"block_sizes": [1, 16, 64], "num_warps": 8, "metal_matmul": "mpp"}, hkv, s,
+                   fallback=key if kv else None)
     if t == 1:
         return out.view(1, h, d)
     return out.view(hkv, t, g, d).permute(1, 0, 2, 3).reshape(t, h, d)
